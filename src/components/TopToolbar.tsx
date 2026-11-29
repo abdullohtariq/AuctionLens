@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import {
   Activity,
+  BarChart3,
   Columns,
   GitMerge,
   History,
@@ -46,6 +47,8 @@ export interface TopToolbarProps {
   onOpenSettings: () => void;
   showRightPanel: boolean;
   onToggleRightPanel: () => void;
+  mobileDrawerOpen: boolean;
+  onOpenMobileDrawer: () => void;
   connection: FeedConnectionState;
 }
 
@@ -85,9 +88,13 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenSettings,
   showRightPanel,
   onToggleRightPanel,
+  mobileDrawerOpen,
+  onOpenMobileDrawer,
   connection,
 }) => {
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const startSentinelRef = useRef<HTMLSpanElement | null>(null);
+  const endSentinelRef = useRef<HTMLSpanElement | null>(null);
 
   // Roving tabindex fallback when native focusgroup is unsupported
   useEffect(() => {
@@ -95,8 +102,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     if (!bar || 'focusGroup' in HTMLElement.prototype) return;
 
     const getItems = () =>
-      Array.from(
-        bar.querySelectorAll<HTMLElement>('button, select')
+      Array.from(bar.querySelectorAll<HTMLElement>('button, select')).filter(
+        (el) => el.offsetParent !== null
       );
 
     const initItems = getItems();
@@ -115,8 +122,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      // Do not hijack Up/Down inside <select> elements
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') {
+      if (
+        e.key !== 'ArrowRight' &&
+        e.key !== 'ArrowLeft' &&
+        e.key !== 'Home' &&
+        e.key !== 'End'
+      ) {
         return;
       }
       const items = getItems();
@@ -131,8 +142,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       } else if (e.key === 'End') {
         nextIdx = items.length - 1;
       } else {
-        const delta =
-          e.key === 'ArrowRight' ? (rtl ? -1 : 1) : rtl ? 1 : -1;
+        const delta = e.key === 'ArrowRight' ? (rtl ? -1 : 1) : rtl ? 1 : -1;
         nextIdx = (currentIdx + delta + items.length) % items.length;
       }
 
@@ -148,6 +158,38 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     };
   }, []);
 
+  // Scroll-fade affordance fallback when CSS scroll-driven animations are unsupported
+  useEffect(() => {
+    const scroller = toolbarRef.current;
+    const startEl = startSentinelRef.current;
+    const endEl = endSentinelRef.current;
+    if (
+      !scroller ||
+      !startEl ||
+      !endEl ||
+      (typeof CSS !== 'undefined' && CSS.supports('animation-timeline', 'scroll()'))
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === startEl) {
+            scroller.classList.toggle('more-start', !entry.isIntersecting);
+          } else if (entry.target === endEl) {
+            scroller.classList.toggle('more-end', !entry.isIntersecting);
+          }
+        }
+      },
+      { root: scroller, rootMargin: '1px' }
+    );
+
+    observer.observe(startEl);
+    observer.observe(endEl);
+    return () => observer.disconnect();
+  }, []);
+
   const statusDotColor =
     connection.status === 'connected'
       ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
@@ -156,59 +198,91 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         : 'bg-rose-500';
 
   return (
-    <header className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#0f141c] border-b border-slate-800/90 shrink-0 overflow-x-auto">
-      {/* Brand + Live Ticker */}
-      <div className="flex items-center gap-2.5 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <div className="w-6 h-6 rounded bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-400">
-            <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+    <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between bg-[#0f141c] border-b border-slate-800/90 shrink-0">
+      {/* Row 1 on Mobile / Left Cluster on Desktop: Brand + Live Ticker + Mobile Quick Drawer/Settings */}
+      <div className="flex items-center justify-between gap-1.5 px-2 sm:px-2.5 py-1.5 border-b border-slate-800/70 lg:border-b-0 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 shrink-0">
+            <div className="w-5 h-5 sm:w-6 sm:h-6 rounded bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-400">
+              <Activity className="w-3 h-3 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+            </div>
+            <span className="font-semibold text-[11px] sm:text-sm tracking-tight text-slate-100">
+              AuctionLens
+            </span>
           </div>
-          <span className="font-semibold text-sm tracking-tight text-slate-100 hidden sm:inline">
-            AuctionLens
-          </span>
+
+          {/* Live Price Readout */}
+          <div className="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded bg-[#161d29] border border-slate-800 shrink-0">
+            <span
+              className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0 ${statusDotColor}`}
+              title={`Binance ${market.toUpperCase()} feed: ${connection.status}`}
+            />
+            <span className="font-mono-tabular font-semibold text-[11px] sm:text-xs text-slate-100 whitespace-nowrap">
+              {lastPrice !== null
+                ? `$${lastPrice.toLocaleString('en-US', {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1,
+                  })}`
+                : 'Loading…'}
+            </span>
+            {priceChangePct !== null && (
+              <span
+                className={`font-mono-tabular text-[10px] sm:text-[11px] font-medium whitespace-nowrap ${
+                  priceChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {priceChangePct >= 0 ? '+' : ''}
+                {priceChangePct.toFixed(2)}%
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Live Price Readout */}
-        <div className="flex items-center gap-2 px-2 py-0.5 rounded bg-[#161d29] border border-slate-800">
-          <span
-            className={`w-2 h-2 rounded-full ${statusDotColor}`}
-            title={`Binance ${market.toUpperCase()} feed: ${connection.status}`}
-          />
-          <span className="font-mono-tabular font-semibold text-xs text-slate-100">
-            {lastPrice !== null
-              ? `$${lastPrice.toLocaleString('en-US', {
-                  minimumFractionDigits: 1,
-                  maximumFractionDigits: 1,
-                })}`
-              : 'Loading…'}
-          </span>
-          {priceChangePct !== null && (
-            <span
-              className={`font-mono-tabular text-[11px] font-medium ${
-                priceChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-              }`}
-            >
-              {priceChangePct >= 0 ? '+' : ''}
-              {priceChangePct.toFixed(2)}%
-            </span>
-          )}
+        {/* Mobile/Tablet Always-Accessible Stats Drawer & Settings Triggers */}
+        <div className="flex items-center gap-1 lg:hidden shrink-0">
+          <button
+            type="button"
+            aria-label="Session auction statistics"
+            aria-controls="mobile-stats-drawer"
+            aria-expanded={mobileDrawerOpen}
+            onClick={onOpenMobileDrawer}
+            className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-sky-500/35 bg-sky-500/15 text-sky-300"
+          >
+            <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Stats</span>
+          </button>
+
+          <button
+            type="button"
+            aria-label="Open chart settings and colors"
+            onClick={onOpenSettings}
+            className="p-1.5 rounded border border-slate-700 bg-slate-800/80 text-slate-200"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
         </div>
       </div>
 
-      {/* Main Composite Accessible Toolbar */}
+      {/* Row 2 on Mobile / Right Cluster on Desktop: Scroll-Fade Accessible Toolbar */}
       <div
         ref={toolbarRef}
         role="toolbar"
         aria-label="TPO and chart controls"
         aria-controls="tpo-chart-surface"
         {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-        className="flex items-center gap-1.5 shrink-0"
+        className="toolbar-fade-scroller flex items-center gap-1.5 px-2.5 py-1.5 min-w-0"
       >
+        <span
+          ref={startSentinelRef}
+          aria-hidden="true"
+          style={{ minInlineSize: '1px', minBlockSize: '1px', flexShrink: 0 }}
+        />
+
         {/* Market Feed Selector: Spot vs Perpetual Futures */}
         <div
           role="group"
           aria-label="Market data feed"
-          className="flex items-center bg-[#161d29] p-0.5 rounded border border-slate-800"
+          className="flex items-center bg-[#161d29] p-0.5 rounded border border-slate-800 shrink-0"
         >
           <button
             type="button"
@@ -233,14 +307,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <span
           role="separator"
           aria-orientation="vertical"
-          className="h-5 border-l border-slate-800 mx-0.5"
+          className="h-5 border-l border-slate-800 mx-0.5 shrink-0"
         />
 
         {/* View Mode Selector: TPO / Combined / Candles */}
         <div
           role="group"
           aria-label="Chart view mode"
-          className="flex items-center bg-[#161d29] p-0.5 rounded border border-slate-800"
+          className="flex items-center bg-[#161d29] p-0.5 rounded border border-slate-800 shrink-0"
         >
           {(['tpo', 'combined', 'candles'] as ChartViewMode[]).map((mode) => (
             <button
@@ -256,7 +330,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         </div>
 
         {viewMode === 'candles' && (
-          <div role="group" aria-label="Candlestick interval" className="flex items-center">
+          <div role="group" aria-label="Candlestick interval" className="flex items-center shrink-0">
             <select
               aria-label="Candlestick interval"
               value={candleInterval}
@@ -274,14 +348,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <span
           role="separator"
           aria-orientation="vertical"
-          className="h-5 border-l border-slate-800 mx-0.5"
+          className="h-5 border-l border-slate-800 mx-0.5 shrink-0"
         />
 
         {/* Session Profile Period: Daily / Weekly / Custom */}
         <div
           role="group"
           aria-label="Session profile period"
-          className="flex items-center bg-[#161d29] p-0.5 rounded border border-slate-800"
+          className="flex items-center bg-[#161d29] p-0.5 rounded border border-slate-800 shrink-0"
         >
           {(['daily', 'weekly', 'custom'] as SessionMode[]).map((sMode) => (
             <button
@@ -300,7 +374,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <div
           role="group"
           aria-label="Bracket and tick parameters"
-          className="flex items-center gap-1"
+          className="flex items-center gap-1 shrink-0"
         >
           <select
             aria-label="TPO time bracket"
@@ -349,14 +423,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <span
           role="separator"
           aria-orientation="vertical"
-          className="h-5 border-l border-slate-800 mx-0.5"
+          className="h-5 border-l border-slate-800 mx-0.5 shrink-0"
         />
 
-        {/* Profile Structural Manipulation: Unfold, Split, Merge, Reset */}
+        {/* Profile Structural Manipulation */}
         <div
           role="group"
           aria-label="Profile manipulation tools"
-          className="flex items-center gap-1"
+          className="flex items-center gap-1 shrink-0"
         >
           <button
             type="button"
@@ -366,7 +440,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <Columns className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden xl:inline">Unfold</span>
+            <span className="hidden sm:inline lg:hidden xl:inline">Unfold</span>
           </button>
 
           <button
@@ -379,7 +453,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden xl:inline">Split</span>
+            <span className="hidden sm:inline lg:hidden xl:inline">Split</span>
           </button>
 
           <button
@@ -392,7 +466,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <GitMerge className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden xl:inline">Merge</span>
+            <span className="hidden sm:inline lg:hidden xl:inline">Merge</span>
           </button>
 
           {operationCount > 0 && (
@@ -411,20 +485,20 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <span
           role="separator"
           aria-orientation="vertical"
-          className="h-5 border-l border-slate-800 mx-0.5"
+          className="h-5 border-l border-slate-800 mx-0.5 shrink-0"
         />
 
-        {/* Replay, History Pagination, Reset View, Inspector & Settings */}
-        <div role="group" aria-label="Replay and workspace actions" className="flex items-center gap-1">
+        {/* Replay, History Pagination, Reset View, Desktop Inspector & Settings */}
+        <div role="group" aria-label="Replay and workspace actions" className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             aria-pressed={replayActive}
             onClick={onToggleReplay}
             title="Toggle Historical Market Replay mode"
-            className="flex items-center gap-1 px-1.5 xl:px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
+            className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <Play className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden lg:inline">Replay</span>
+            <span>Replay</span>
           </button>
 
           <button
@@ -434,7 +508,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               if (!connection.historicalLoading) onLoadMoreHistory();
             }}
             title={`Load earlier historical days (currently ${historyDaysLoaded}d loaded)`}
-            className="flex items-center gap-1 px-1.5 xl:px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
+            className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <History className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="font-mono-tabular">+3d</span>
@@ -456,7 +530,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-label="Toggle session statistics sidebar"
             title="Toggle session statistics sidebar"
             onClick={onToggleRightPanel}
-            className="p-1.5 rounded border border-slate-800 bg-[#161d29] text-slate-300"
+            className="hidden lg:inline-flex p-1.5 rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
@@ -466,12 +540,18 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-label="Open chart settings and colors"
             title="Chart settings, session times, and theme colors"
             onClick={onOpenSettings}
-            className="flex items-center gap-1 px-1.5 xl:px-2 py-1 text-xs font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-200"
+            className="hidden lg:inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-200"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden 2xl:inline">Settings</span>
           </button>
         </div>
+
+        <span
+          ref={endSentinelRef}
+          aria-hidden="true"
+          style={{ minInlineSize: '1px', minBlockSize: '1px', flexShrink: 0 }}
+        />
       </div>
     </header>
   );

@@ -40,7 +40,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
 
-  // Open/close native modal <dialog> via showModal()
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -52,7 +51,6 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     }
   }, [open]);
 
-  // Mandatory light-dismiss fallback for browsers without native HTMLDialogElement.prototype.closedBy
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -110,11 +108,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       ref={dialogRef}
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
-      className="m-auto w-full max-w-2xl rounded-lg bg-[#0f141c] text-slate-100 border border-slate-700 shadow-2xl p-0 open:flex open:flex-col max-h-[88vh]"
+      className="m-auto w-[calc(100vw-1rem)] sm:w-full max-w-2xl rounded-lg bg-[#0f141c] text-slate-100 border border-slate-700 shadow-2xl p-0 open:flex open:flex-col max-h-[90dvh]"
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-[#131923] shrink-0">
-        <h1 id={titleId} className="text-sm font-semibold text-slate-100">
+      <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-slate-800 bg-[#131923] shrink-0">
+        <h1 id={titleId} className="text-xs sm:text-sm font-semibold text-slate-100">
           Chart, TPO Auction & Theme Settings
         </h1>
         <form method="dialog">
@@ -123,7 +121,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             value="close"
             {...({ autofocus: '' } as Record<string, string>)}
             aria-label="Close settings dialog"
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100"
+            className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -131,7 +129,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="p-5 overflow-y-auto terminal-scroller space-y-6 text-xs">
+      <div className="p-3.5 sm:p-5 overflow-y-auto terminal-scroller space-y-5 sm:space-y-6 text-xs">
         {/* Section 1: Session & Auction Calculation */}
         <section className="space-y-3">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-sky-400">
@@ -143,7 +141,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               <span className="text-slate-300 font-medium">
                 Session Opening Time (UTC)
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                 <input
                   type="time"
                   value={timeString}
@@ -171,7 +169,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       });
                     }
                   }}
-                  className="flex-1 bg-[#161d29] border border-slate-700 rounded px-2 py-1.5 text-slate-300"
+                  className="flex-1 min-w-[140px] bg-[#161d29] border border-slate-700 rounded px-2 py-1.5 text-slate-300"
                 >
                   <option value="" disabled>
                     Session Presets…
@@ -265,7 +263,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             Structural Layers & Overlays
           </h2>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <CheckboxOption
               label="Trade Volume Profile"
               checked={display.showVolumeProfile}
@@ -335,7 +333,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             <h2 className="text-xs font-semibold uppercase tracking-wider text-sky-400">
               Color Theme & Palette
             </h2>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {THEME_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
@@ -349,7 +347,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <ColorField
               label="Canvas BG"
               value={colors.background}
@@ -409,7 +407,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
         </section>
 
         {/* Section 4: Local Storage / IndexedDB Cache */}
-        <section className="flex items-center justify-between pt-4 border-t border-slate-800">
+        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-800">
           <div>
             <div className="font-medium text-slate-200">Local IndexedDB Market Cache</div>
             <div className="text-slate-400 text-[11px]">
@@ -419,7 +417,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           <button
             type="button"
             onClick={onClearCache}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-medium shrink-0"
+            className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-medium shrink-0"
           >
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Purge Cache</span>
@@ -428,7 +426,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       </div>
 
       {/* Footer */}
-      <div className="flex justify-end px-5 py-3 border-t border-slate-800 bg-[#131923] shrink-0">
+      <div className="flex justify-end px-4 sm:px-5 py-3 border-t border-slate-800 bg-[#131923] shrink-0">
         <form method="dialog">
           <button
             type="submit"
@@ -470,7 +468,7 @@ const ColorField: React.FC<{
       type="color"
       value={value.startsWith('#') ? value : '#38bdf8'}
       onChange={(e) => onChange(e.target.value)}
-      className="w-6 h-6 rounded cursor-pointer bg-transparent border-0 p-0"
+      className="w-6 h-6 rounded cursor-pointer bg-transparent border-0 p-0 shrink-0"
     />
   </label>
 );

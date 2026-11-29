@@ -59,8 +59,6 @@ export interface TpoCanvasChartProps {
   resetViewSignal: number;
 }
 
-const PRICE_AXIS_WIDTH = 82;
-const TIME_AXIS_HEIGHT = 28;
 const MIN_ZOOM_X = 0.25;
 const MAX_ZOOM_X = 4.5;
 
@@ -116,14 +114,29 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
 
   const [size, setSize] = useState({ width: 960, height: 640 });
   const [zoomX, setZoomX] = useState(1.0);
-  const [panX, setPanX] = useState(0); // Offset from right-aligned default (>0 pans into history)
+  const [panX, setPanX] = useState(0);
   const [autoScaleY, setAutoScaleY] = useState(true);
   const [manualPriceRange, setManualPriceRange] = useState<{
     min: number;
     max: number;
   } | null>(null);
 
+  const isCompactMobile = size.width < 640;
+  const priceAxisWidth = isCompactMobile ? 62 : 82;
+  const timeAxisHeight = isCompactMobile ? 24 : 28;
+
   const hoverRef = useRef<HoveredInspection | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startMidX: number;
+    startMidY: number;
+    initialZoomX: number;
+    initialPanX: number;
+    initialPriceMin: number;
+    initialPriceMax: number;
+  } | null>(null);
+
   const dragStateRef = useRef<{
     mode: 'chart' | 'price-axis' | 'time-axis';
     startX: number;
@@ -135,13 +148,11 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     moved: boolean;
   } | null>(null);
 
-  // Aggregate candlesticks for 'candles' view
   const aggregatedCandles = useMemo(() => {
     if (viewMode !== 'candles') return [];
     return aggregateKlineBars(bars1m, intervalToMinutes(candleInterval));
   }, [bars1m, viewMode, candleInterval]);
 
-  // Reset viewport when requested by toolbar or market switch
   useEffect(() => {
     setPanX(0);
     setZoomX(1.0);
@@ -149,14 +160,13 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     setManualPriceRange(null);
   }, [resetViewSignal]);
 
-  // ResizeObserver for crisp responsive full-bleed canvas sizing
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const w = Math.max(300, Math.floor(entry.contentRect.width));
-        const h = Math.max(220, Math.floor(entry.contentRect.height));
+        const w = Math.max(240, Math.floor(entry.contentRect.width));
+        const h = Math.max(180, Math.floor(entry.contentRect.height));
         setSize({ width: w, height: h });
       }
     });
@@ -164,19 +174,22 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const plotWidth = Math.max(120, size.width - PRICE_AXIS_WIDTH);
-  const plotHeight = Math.max(120, size.height - TIME_AXIS_HEIGHT);
+  const plotWidth = Math.max(120, size.width - priceAxisWidth);
+  const plotHeight = Math.max(120, size.height - timeAxisHeight);
 
-  // Compute horizontal layout slots for TPO & Combined modes
+  // Compute horizontal layout slots for TPO & Combined modes (compact-aware on mobile)
   const profileLayouts = useMemo<ProfileSlotLayout[]>(() => {
     if (viewMode === 'candles' || profiles.length === 0) return [];
 
-    const cellWidth = Math.max(4, Math.round(11 * zoomX));
-    const volWidth = display.showVolumeProfile ? Math.round(58 * Math.sqrt(zoomX)) : 0;
-    const ibZoneWidth = display.showInitialBalance ? 10 : 4;
-    const sessionGap = Math.round(24 * zoomX);
+    const densityFactor = isCompactMobile ? 0.78 : 1.0;
+    const effZoom = zoomX * densityFactor;
+    const cellWidth = Math.max(4, Math.round(11 * effZoom));
+    const volWidth = display.showVolumeProfile
+      ? Math.round((isCompactMobile ? 38 : 58) * Math.sqrt(zoomX))
+      : 0;
+    const ibZoneWidth = display.showInitialBalance ? (isCompactMobile ? 8 : 10) : 4;
+    const sessionGap = Math.round((isCompactMobile ? 14 : 24) * zoomX);
 
-    // Measure total content width first so right-most active session sits near right edge when panX === 0
     const slotWidths = profiles.map((p) => {
       let maxCols = 4;
       if (display.unfoldLetters) {
@@ -186,23 +199,28 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           if (r.tpoCount > maxCols) maxCols = r.tpoCount;
         }
       }
-      const tpoWidth = Math.min(Math.round(520 * zoomX), maxCols * cellWidth + 16);
+      const maxCap = Math.round((isCompactMobile ? 260 : 520) * zoomX);
+      const tpoWidth = Math.min(maxCap, maxCols * cellWidth + 12);
       const candleSpanWidth =
         viewMode === 'combined'
-          ? Math.max(90, p.brackets.length * Math.max(6, Math.round(9 * zoomX)) + 16)
+          ? Math.max(
+              isCompactMobile ? 64 : 90,
+              p.brackets.length * Math.max(4, Math.round(8 * effZoom)) + 12
+            )
           : 0;
       return volWidth + ibZoneWidth + tpoWidth + candleSpanWidth + sessionGap;
     });
 
     const totalWidth = slotWidths.reduce((acc, w) => acc + w, 0);
-    const rightAnchor = plotWidth - 28 + panX;
+    const rightMargin = isCompactMobile ? 12 : 28;
+    const rightAnchor = plotWidth - rightMargin + panX;
     let cursorX = rightAnchor - totalWidth;
 
     return profiles.map((p, idx) => {
       const w = slotWidths[idx];
       const xStart = cursorX;
       const xEnd = cursorX + w - sessionGap;
-      const volLeft = xStart + 4;
+      const volLeft = xStart + 2;
       const volRight = volLeft + volWidth;
       const ibX = volRight + Math.floor(ibZoneWidth / 2);
       const tpoLeft = volRight + ibZoneWidth + 2;
@@ -215,9 +233,10 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           if (r.tpoCount > maxCols) maxCols = r.tpoCount;
         }
       }
-      const tpoWidth = Math.min(Math.round(520 * zoomX), maxCols * cellWidth + 16);
+      const maxCap = Math.round((isCompactMobile ? 260 : 520) * zoomX);
+      const tpoWidth = Math.min(maxCap, maxCols * cellWidth + 12);
       const tpoRight = tpoLeft + tpoWidth;
-      const candlesLeft = viewMode === 'combined' ? tpoRight + 8 : tpoRight;
+      const candlesLeft = viewMode === 'combined' ? tpoRight + 6 : tpoRight;
       const candlesRight = xEnd;
 
       cursorX += w;
@@ -243,16 +262,16 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     zoomX,
     panX,
     plotWidth,
+    isCompactMobile,
     display.showVolumeProfile,
     display.showInitialBalance,
     display.unfoldLetters,
   ]);
 
-  // Compute candle X positions in pure 'candles' mode
-  const candleBarSpacing = Math.max(3, Math.round(9 * zoomX));
-  const candleRightOffset = plotWidth - (display.showVolumeProfile ? 105 : 28) + panX;
+  const candleBarSpacing = Math.max(3, Math.round((isCompactMobile ? 7 : 9) * zoomX));
+  const candleRightOffset =
+    plotWidth - (display.showVolumeProfile ? (isCompactMobile ? 64 : 105) : 18) + panX;
 
-  // Determine visible Y price range (auto-fit visible slots/candles or manual range)
   const effectivePriceRange = useMemo(() => {
     if (!autoScaleY && manualPriceRange && manualPriceRange.max > manualPriceRange.min) {
       return manualPriceRange;
@@ -280,7 +299,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       }
     }
 
-    // Fallback if panned completely out of bounds
     if (minP === Infinity || maxP === -Infinity) {
       if (profiles.length > 0) {
         const latest = profiles[profiles.length - 1];
@@ -344,19 +362,16 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 1. Background
     ctx.fillStyle = colors.background;
     ctx.fillRect(0, 0, size.width, size.height);
 
-    // Clip main plot area
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, plotWidth, plotHeight);
     ctx.clip();
 
-    // 2. Horizontal price gridlines
     const priceSpan = effectivePriceRange.max - effectivePriceRange.min;
-    const rawStep = priceSpan / Math.max(4, Math.floor(plotHeight / 56));
+    const rawStep = priceSpan / Math.max(4, Math.floor(plotHeight / (isCompactMobile ? 48 : 56)));
     const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1, rawStep))));
     const norm = rawStep / mag;
     const niceStep =
@@ -375,17 +390,13 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       ctx.stroke();
     }
 
-    // Row height per tick in pixels
     const rowPxHeight = Math.abs(priceToY(0) - priceToY(tickSize));
 
-    // 3. Render TPO / Combined Mode OR Candles Mode
     if (viewMode === 'tpo' || viewMode === 'combined') {
-      // First pass: Naked POC rays & Single Print extensions across future sessions
       for (let sIdx = 0; sIdx < profileLayouts.length; sIdx++) {
         const slot = profileLayouts[sIdx];
         const prof = slot.profile;
 
-        // Single Print zones extending right until filled
         if (display.showSinglePrints && prof.singlePrintZones.length > 0) {
           for (const sp of prof.singlePrintZones) {
             const yTop = priceToY(sp.highPrice);
@@ -415,7 +426,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           }
         }
 
-        // Naked POC rays extending across chart
         if (display.showNakedPOC && (prof.isNakedPOC || prof.pocTestedTime !== null)) {
           const yPoc = Math.round(priceToY(prof.pocPrice + tickSize * 0.5)) + 0.5;
           if (yPoc >= 0 && yPoc <= plotHeight) {
@@ -442,13 +452,13 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
               ctx.lineTo(Math.min(plotWidth, rayEndX), yPoc);
               ctx.stroke();
 
-              if (prof.isNakedPOC && plotWidth - slot.tpoRight > 48) {
+              if (prof.isNakedPOC && plotWidth - slot.tpoRight > 40) {
                 ctx.fillStyle = colors.nakedPocLine;
-                ctx.font = '600 10px "JetBrains Mono", monospace';
+                ctx.font = `600 ${isCompactMobile ? 9 : 10}px "JetBrains Mono", monospace`;
                 ctx.textAlign = 'right';
                 ctx.fillText(
                   `nPOC ${formatPrice(prof.pocPrice, tickSize)}`,
-                  plotWidth - 6,
+                  plotWidth - 4,
                   yPoc - 4
                 );
               }
@@ -458,16 +468,18 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         }
       }
 
-      // Second pass: Visible Profile Slots
-      const fontSize = Math.max(8, Math.min(12, Math.floor(Math.min(rowPxHeight * 0.85, 11 * zoomX))));
-      const renderLettersText = rowPxHeight >= 7.5 && slotCellCanRead(profileLayouts[0]?.cellWidth ?? 10);
+      const cellWidthSample = profileLayouts[0]?.cellWidth ?? 10;
+      const fontSize = Math.max(
+        7,
+        Math.min(12, Math.floor(Math.min(rowPxHeight * 0.85, cellWidthSample * 1.05)))
+      );
+      const renderLettersText = rowPxHeight >= 6.8 && slotCellCanRead(cellWidthSample);
 
       for (const slot of profileLayouts) {
         if (slot.xEnd < -20 || slot.xStart > plotWidth + 20) continue;
         const prof = slot.profile;
         const isSelected = prof.id === selectedProfileId;
 
-        // Session separator & selected highlight
         ctx.strokeStyle = isSelected ? 'rgba(56, 189, 248, 0.45)' : colors.grid;
         ctx.lineWidth = isSelected ? 1.5 : 1;
         ctx.beginPath();
@@ -480,7 +492,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           ctx.fillRect(slot.xStart, 0, slot.xEnd - slot.xStart, plotHeight);
         }
 
-        // Value Area subtle background box behind TPO profile
         const yVahTop = priceToY(prof.vahPrice + tickSize);
         const yValBot = priceToY(prof.valPrice);
         ctx.fillStyle = 'rgba(56, 189, 248, 0.05)';
@@ -491,14 +502,12 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           Math.max(2, yValBot - yVahTop)
         );
 
-        // Initial Balance (IB) vertical rail + range extension markers
         if (display.showInitialBalance) {
           const yHigh = priceToY(prof.highPrice + tickSize);
           const yLow = priceToY(prof.lowPrice);
           const yIbHigh = priceToY(prof.ibHigh + tickSize * 0.2);
           const yIbLow = priceToY(prof.ibLow);
 
-          // Full range thin extension spine
           ctx.strokeStyle = 'rgba(168, 85, 247, 0.32)';
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -506,16 +515,14 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           ctx.lineTo(slot.ibX, yLow);
           ctx.stroke();
 
-          // Core Initial Balance thick bar
           ctx.strokeStyle = colors.ibBar;
-          ctx.lineWidth = 4;
+          ctx.lineWidth = isCompactMobile ? 3 : 4;
           ctx.beginPath();
           ctx.moveTo(slot.ibX, yIbHigh);
           ctx.lineTo(slot.ibX, yIbLow);
           ctx.stroke();
         }
 
-        // Volume Profile Histogram (growing leftward from volRight to volLeft)
         if (display.showVolumeProfile && slot.volRight > slot.volLeft) {
           let maxRowVol = 0;
           for (const r of prof.rows) {
@@ -554,7 +561,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           }
         }
 
-        // TPO Letters / Blocks
         ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
         ctx.textBaseline = 'middle';
         ctx.textAlign = 'center';
@@ -567,7 +573,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           const yMid = (yTop + yBot) * 0.5;
           const blockH = Math.max(1.2, yBot - yTop - (rowPxHeight > 5 ? 1 : 0));
 
-          // POC full-row highlight backdrop
           if (display.showPOC && r.isPOC) {
             ctx.fillStyle = 'rgba(245, 158, 11, 0.20)';
             ctx.fillRect(
@@ -614,13 +619,12 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           }
         }
 
-        // Session Open & Close Price Markers on Spine
         const yOpen = priceToY(prof.openPrice);
         ctx.fillStyle = colors.openMarker;
         ctx.beginPath();
-        ctx.moveTo(slot.tpoLeft - 6, yOpen - 4);
+        ctx.moveTo(slot.tpoLeft - 5, yOpen - 3.5);
         ctx.lineTo(slot.tpoLeft - 1, yOpen);
-        ctx.lineTo(slot.tpoLeft - 6, yOpen + 4);
+        ctx.lineTo(slot.tpoLeft - 5, yOpen + 3.5);
         ctx.closePath();
         ctx.fill();
 
@@ -634,13 +638,12 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         const yClose = priceToY(prof.closePrice);
         ctx.fillStyle = colors.closeMarker;
         ctx.beginPath();
-        ctx.moveTo(closeX + 5, yClose - 4);
+        ctx.moveTo(closeX + 4.5, yClose - 3.5);
         ctx.lineTo(closeX, yClose);
-        ctx.lineTo(closeX + 5, yClose + 4);
+        ctx.lineTo(closeX + 4.5, yClose + 3.5);
         ctx.closePath();
         ctx.fill();
 
-        // VAH, VAL, POC horizontal lines across the session slot
         if (display.showValueAreaLines) {
           const yVah = Math.round(priceToY(prof.vahPrice + tickSize)) + 0.5;
           const yVal = Math.round(priceToY(prof.valPrice)) + 0.5;
@@ -669,7 +672,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           ctx.stroke();
         }
 
-        // Poor High / Poor Low markers
         if (display.showPoorHighLow) {
           ctx.save();
           ctx.strokeStyle = colors.poorExtremeLine;
@@ -698,7 +700,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           ctx.restore();
         }
 
-        // Developing POC path when unfolded or in Combined mode
         if (
           display.showDevelopingPOC &&
           prof.developingSeries.length > 1 &&
@@ -729,7 +730,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           ctx.restore();
         }
 
-        // Combined View: Bracket Candlesticks beside the session's TPO profile
         if (viewMode === 'combined' && prof.brackets.length > 0) {
           const spanW = Math.max(20, slot.candlesRight - slot.candlesLeft);
           const stepW = spanW / prof.brackets.length;
@@ -759,7 +759,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         }
       }
     } else {
-      // Pure Candlestick View ('candles') with Session Overlays (POC, VAH/VAL, IB, dPOC, Naked POC)
       const n = aggregatedCandles.length;
       const bodyW = Math.max(1.5, Math.min(18, candleBarSpacing * 0.7));
 
@@ -771,7 +770,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         return candleRightOffset - diffBars * candleBarSpacing;
       };
 
-      // Session boundaries, POC/VAH/VAL bands, Naked POC rays, and Developing POC
       for (const prof of profiles) {
         const sx = timeToCandleX(prof.startTime);
         const ex = Math.min(
@@ -861,7 +859,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         }
       }
 
-      // Candlesticks
       for (let i = 0; i < n; i++) {
         const x = candleRightOffset - (n - 1 - i) * candleBarSpacing;
         if (x < -candleBarSpacing || x > plotWidth + candleBarSpacing) continue;
@@ -870,7 +867,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         const yC = priceToY(c.close);
         const yH = priceToY(c.high);
         const yL = priceToY(c.low);
-        const isUp = c.close >= c.open;
+        const isUp = c.close >= brCloseFallback(c);
 
         ctx.strokeStyle = isUp ? colors.candleUp : colors.candleDown;
         ctx.fillStyle = isUp ? colors.candleUp : colors.candleDown;
@@ -885,14 +882,13 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         ctx.fillRect(x - bodyW * 0.5, top, bodyW, h);
       }
 
-      // Docked latest session Volume Profile on right side of plot in candle view
       if (display.showVolumeProfile && profiles.length > 0) {
         const activeProf =
           profiles.find((p) => p.id === selectedProfileId) ??
           profiles[profiles.length - 1];
         let maxVol = 0;
         for (const r of activeProf.rows) if (r.volume > maxVol) maxVol = r.volume;
-        const maxBarW = 84;
+        const maxBarW = isCompactMobile ? 50 : 84;
         if (maxVol > 0) {
           for (const r of activeProf.rows) {
             if (r.volume <= 0) continue;
@@ -910,7 +906,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       }
     }
 
-    // Current Live / Replay Price Horizontal Dashed Line
     if (lastPrice !== null) {
       const yLast = Math.round(priceToY(lastPrice)) + 0.5;
       if (yLast >= 0 && yLast <= plotHeight) {
@@ -926,11 +921,11 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       }
     }
 
-    ctx.restore(); // End plot clip
+    ctx.restore();
 
-    // 4. Right Price Axis
+    // Right Price Axis
     ctx.fillStyle = '#0c1017';
-    ctx.fillRect(plotWidth, 0, PRICE_AXIS_WIDTH, size.height);
+    ctx.fillRect(plotWidth, 0, priceAxisWidth, size.height);
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -939,7 +934,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     ctx.stroke();
 
     ctx.fillStyle = colors.textMuted;
-    ctx.font = '500 11px "JetBrains Mono", monospace';
+    ctx.font = `500 ${isCompactMobile ? 9.5 : 11}px "JetBrains Mono", monospace`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
@@ -949,27 +944,30 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       ctx.strokeStyle = '#334155';
       ctx.beginPath();
       ctx.moveTo(plotWidth, Math.round(y) + 0.5);
-      ctx.lineTo(plotWidth + 4, Math.round(y) + 0.5);
+      ctx.lineTo(plotWidth + 3.5, Math.round(y) + 0.5);
       ctx.stroke();
-      ctx.fillText(formatPrice(p, tickSize), plotWidth + 8, y);
+      ctx.fillText(formatPrice(p, tickSize), plotWidth + (isCompactMobile ? 5 : 8), y);
     }
 
-    // Key Level Pills on Price Axis (Selected or Latest Profile POC/VAH/VAL + Last Price)
     const refProfile =
       profiles.find((p) => p.id === selectedProfileId) ??
       profiles[profiles.length - 1] ??
       null;
 
-    const drawAxisBadge = (price: number, bg: string, fg: string, prefix = '') => {
+    const drawAxisBadge = (price: number, bg: string, fg: string) => {
       const y = priceToY(price);
       if (y < 8 || y > plotHeight - 8) return;
       ctx.fillStyle = bg;
-      ctx.fillRect(plotWidth + 1, y - 9, PRICE_AXIS_WIDTH - 2, 18);
+      ctx.fillRect(plotWidth + 1, y - 8.5, priceAxisWidth - 2, 17);
       ctx.fillStyle = fg;
-      ctx.font = '600 10.5px "JetBrains Mono", monospace';
+      ctx.font = `600 ${isCompactMobile ? 9.5 : 10.5}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${prefix}${formatPrice(price, tickSize)}`, plotWidth + 6, y + 0.5);
+      ctx.fillText(
+        formatPrice(price, tickSize),
+        plotWidth + (isCompactMobile ? 4.5 : 6),
+        y + 0.5
+      );
     };
 
     if (refProfile) {
@@ -978,11 +976,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         drawAxisBadge(refProfile.valPrice, 'rgba(129, 140, 248, 0.18)', '#a5b4fc');
       }
       if (display.showPOC) {
-        drawAxisBadge(
-          refProfile.pocPrice,
-          'rgba(245, 158, 11, 0.25)',
-          '#fcd34d'
-        );
+        drawAxisBadge(refProfile.pocPrice, 'rgba(245, 158, 11, 0.25)', '#fcd34d');
       }
     }
 
@@ -990,41 +984,46 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       drawAxisBadge(lastPrice, '#0284c7', '#f8fafc');
     }
 
-    // 5. Bottom Time / Session Axis
+    // Bottom Time / Session Axis
     ctx.fillStyle = '#0c1017';
-    ctx.fillRect(0, plotHeight, plotWidth, TIME_AXIS_HEIGHT);
+    ctx.fillRect(0, plotHeight, plotWidth, timeAxisHeight);
     ctx.strokeStyle = '#1e293b';
     ctx.beginPath();
     ctx.moveTo(0, plotHeight + 0.5);
     ctx.lineTo(size.width, plotHeight + 0.5);
     ctx.stroke();
 
-    ctx.font = '500 11px "JetBrains Mono", monospace';
+    ctx.font = `500 ${isCompactMobile ? 9.5 : 11}px "JetBrains Mono", monospace`;
     ctx.textBaseline = 'middle';
 
     if (viewMode === 'tpo' || viewMode === 'combined') {
       let lastLabelRight = -100;
       for (const slot of profileLayouts) {
         if (slot.xEnd < 0 || slot.xStart > plotWidth) continue;
-        const center = Math.max(36, Math.min(plotWidth - 36, (slot.xStart + slot.xEnd) * 0.5));
-        if (center - 45 < lastLabelRight) continue;
+        const center = Math.max(
+          28,
+          Math.min(plotWidth - 28, (slot.xStart + slot.xEnd) * 0.5)
+        );
+        if (center - 36 < lastLabelRight) continue;
         const isSel = slot.profile.id === selectedProfileId;
         ctx.fillStyle = isSel ? '#38bdf8' : colors.text;
         ctx.textAlign = 'center';
         const tag = slot.profile.isDeveloping
-          ? `${slot.profile.label} • LIVE`
+          ? isCompactMobile
+            ? `${slot.profile.label}*`
+            : `${slot.profile.label} • LIVE`
           : slot.profile.label;
-        ctx.fillText(tag, center, plotHeight + TIME_AXIS_HEIGHT * 0.5);
-        lastLabelRight = center + ctx.measureText(tag).width * 0.5 + 12;
+        ctx.fillText(tag, center, plotHeight + timeAxisHeight * 0.5);
+        lastLabelRight = center + ctx.measureText(tag).width * 0.5 + 10;
       }
     } else {
       const n = aggregatedCandles.length;
-      const stepBars = Math.max(1, Math.ceil(110 / candleBarSpacing));
+      const stepBars = Math.max(1, Math.ceil((isCompactMobile ? 84 : 110) / candleBarSpacing));
       ctx.fillStyle = colors.textMuted;
       ctx.textAlign = 'center';
       for (let i = n - 1; i >= 0; i -= stepBars) {
         const x = candleRightOffset - (n - 1 - i) * candleBarSpacing;
-        if (x < 40 || x > plotWidth - 40) continue;
+        if (x < 30 || x > plotWidth - 30) continue;
         const d = new Date(aggregatedCandles[i].openTime);
         const hh = String(d.getUTCHours()).padStart(2, '0');
         const mm = String(d.getUTCMinutes()).padStart(2, '0');
@@ -1032,13 +1031,16 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           hh === '00' && mm === '00'
             ? `${d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} ${d.getUTCDate()}`
             : `${hh}:${mm}`;
-        ctx.fillText(label, x, plotHeight + TIME_AXIS_HEIGHT * 0.5);
+        ctx.fillText(label, x, plotHeight + timeAxisHeight * 0.5);
       }
     }
   }, [
     size,
     plotWidth,
     plotHeight,
+    priceAxisWidth,
+    timeAxisHeight,
+    isCompactMobile,
     colors,
     display,
     viewMode,
@@ -1055,7 +1057,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     tickSize,
   ]);
 
-  // Draw Crosshair & Interactive Tool Overlay Canvas
+  // Draw Crosshair & Clamped Mobile-Safe HUD Overlay
   const drawOverlay = useCallback(() => {
     const canvas = overlayCanvasRef.current;
     if (!canvas) return;
@@ -1076,7 +1078,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     if (!h) return;
 
     if (h.x >= 0 && h.x <= plotWidth && h.y >= 0 && h.y <= plotHeight) {
-      // Crosshair lines
       ctx.save();
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
       ctx.lineWidth = 1;
@@ -1091,49 +1092,55 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
 
       // Price Axis Crosshair Pill
       ctx.fillStyle = '#1e293b';
-      ctx.fillRect(plotWidth + 1, h.y - 10, PRICE_AXIS_WIDTH - 2, 20);
+      ctx.fillRect(plotWidth + 1, h.y - 9.5, priceAxisWidth - 2, 19);
       ctx.strokeStyle = '#475569';
-      ctx.strokeRect(plotWidth + 1.5, h.y - 9.5, PRICE_AXIS_WIDTH - 3, 19);
+      ctx.strokeRect(plotWidth + 1.5, h.y - 9, priceAxisWidth - 3, 18);
       ctx.fillStyle = '#f8fafc';
-      ctx.font = '600 11px "JetBrains Mono", monospace';
+      ctx.font = `600 ${isCompactMobile ? 9.5 : 11}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatPrice(h.snappedTickPrice, tickSize), plotWidth + 6, h.y + 0.5);
+      ctx.fillText(
+        formatPrice(h.snappedTickPrice, tickSize),
+        plotWidth + (isCompactMobile ? 4.5 : 6),
+        h.y + 0.5
+      );
 
-      // Split Tool Visual Indicator
       if (activeTool === 'split' && h.profile && h.letterCell && h.letterCell.bracketIndex > 0) {
         ctx.save();
         ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
-        const badgeText = `Click to Split "${h.profile.label}" at Period ${h.letterCell.letter}`;
+        const badgeText = isCompactMobile
+          ? `Split @ [${h.letterCell.letter}]`
+          : `Click to Split "${h.profile.label}" at Period ${h.letterCell.letter}`;
         ctx.font = '600 11px Inter, sans-serif';
-        const bw = ctx.measureText(badgeText).width + 20;
-        const bx = Math.min(plotWidth - bw - 8, Math.max(8, h.x - bw * 0.5));
-        const by = Math.max(10, h.y - 36);
-        ctx.fillRect(bx, by, bw, 24);
+        const bw = Math.min(plotWidth - 12, ctx.measureText(badgeText).width + 18);
+        const bx = Math.min(plotWidth - bw - 6, Math.max(6, h.x - bw * 0.5));
+        const by = Math.max(8, h.y - 34);
+        ctx.fillRect(bx, by, bw, 22);
         ctx.fillStyle = '#090c10';
         ctx.textAlign = 'center';
-        ctx.fillText(badgeText, bx + bw * 0.5, by + 12.5);
+        ctx.fillText(badgeText, bx + bw * 0.5, by + 11.5);
         ctx.restore();
       }
 
-      // Merge Tool Visual Indicator
       if (activeTool === 'merge' && h.mergePair) {
         const [first, second] = h.mergePair;
         ctx.save();
         ctx.fillStyle = 'rgba(56, 189, 248, 0.92)';
-        const badgeText = `Click to Merge "${first.label}" + "${second.label}"`;
+        const badgeText = isCompactMobile
+          ? `Merge ${first.label}+${second.label}`
+          : `Click to Merge "${first.label}" + "${second.label}"`;
         ctx.font = '600 11px Inter, sans-serif';
-        const bw = ctx.measureText(badgeText).width + 20;
-        const bx = Math.min(plotWidth - bw - 8, Math.max(8, h.x - bw * 0.5));
-        const by = Math.max(10, h.y - 36);
-        ctx.fillRect(bx, by, bw, 24);
+        const bw = Math.min(plotWidth - 12, ctx.measureText(badgeText).width + 18);
+        const bx = Math.min(plotWidth - bw - 6, Math.max(6, h.x - bw * 0.5));
+        const by = Math.max(8, h.y - 34);
+        ctx.fillRect(bx, by, bw, 22);
         ctx.fillStyle = '#090c10';
         ctx.textAlign = 'center';
-        ctx.fillText(badgeText, bx + bw * 0.5, by + 12.5);
+        ctx.fillText(badgeText, bx + bw * 0.5, by + 11.5);
         ctx.restore();
       }
 
-      // Top-Left Floating HUD Tooltip for Hovered Row or Candle
+      // Clamped HUD Tooltip (never exceeds plotWidth on mobile screens)
       ctx.save();
       const lines: string[] = [];
       if (h.profile && h.row) {
@@ -1141,56 +1148,71 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         if (h.row.isPOC) flags.push('POC');
         if (h.row.isVPOC) flags.push('VPOC');
         if (h.row.inValueArea) flags.push('VA');
-        if (h.row.isSinglePrint) flags.push('SINGLE PRINT');
-        if (h.row.isUpperTail) flags.push('SELL TAIL');
-        if (h.row.isLowerTail) flags.push('BUY TAIL');
+        if (h.row.isSinglePrint) flags.push('SP');
 
         lines.push(
-          `${h.profile.label}  •  Level $${formatPrice(h.row.price, tickSize)}${flags.length ? `  [${flags.join(' · ')}]` : ''}`
+          `${h.profile.label} · $${formatPrice(h.row.price, tickSize)}${flags.length ? ` [${flags.join('·')}]` : ''}`
         );
+        const maxLet = isCompactMobile ? 10 : 24;
         const letterStr = h.row.letters.map((c) => c.letter).join('');
+        const shortLetters =
+          letterStr.length > maxLet ? `${letterStr.slice(0, maxLet)}…` : letterStr;
         lines.push(
-          `TPOs: ${h.row.tpoCount} (${letterStr.length > 26 ? `${letterStr.slice(0, 26)}…` : letterStr})   Vol: ${h.row.volume.toFixed(2)} BTC   Δ: ${h.row.delta >= 0 ? '+' : ''}${h.row.delta.toFixed(2)}`
+          `TPO ${h.row.tpoCount} (${shortLetters}) · Vol ${h.row.volume.toFixed(1)} · Δ ${h.row.delta >= 0 ? '+' : ''}${h.row.delta.toFixed(1)}`
         );
         if (h.letterCell) {
-          lines.push(
-            `Bracket [${h.letterCell.letter}]  •  ${formatUtcTime(h.letterCell.openTime)}`
-          );
+          lines.push(`[${h.letterCell.letter}] ${formatUtcTime(h.letterCell.openTime)}`);
         }
       } else if (h.candle) {
         const c = h.candle;
         const delta = c.takerBuyBaseVolume - (c.volume - c.takerBuyBaseVolume);
-        lines.push(`${formatUtcTime(c.openTime)}`);
-        lines.push(
-          `O ${formatPrice(c.open, tickSize)}   H ${formatPrice(c.high, tickSize)}   L ${formatPrice(c.low, tickSize)}   C ${formatPrice(c.close, tickSize)}   Vol ${c.volume.toFixed(2)}   Δ ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}`
-        );
+        lines.push(formatUtcTime(c.openTime));
+        if (isCompactMobile) {
+          lines.push(
+            `O ${formatPrice(c.open, tickSize)} H ${formatPrice(c.high, tickSize)} L ${formatPrice(c.low, tickSize)} C ${formatPrice(c.close, tickSize)}`
+          );
+          lines.push(
+            `Vol ${c.volume.toFixed(1)} · Δ ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}`
+          );
+        } else {
+          lines.push(
+            `O ${formatPrice(c.open, tickSize)}  H ${formatPrice(c.high, tickSize)}  L ${formatPrice(c.low, tickSize)}  C ${formatPrice(c.close, tickSize)}  Vol ${c.volume.toFixed(2)}  Δ ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}`
+          );
+        }
       }
 
       if (lines.length > 0) {
-        ctx.font = '500 11px "JetBrains Mono", monospace';
+        const hudFont = isCompactMobile ? 9.5 : 11;
+        const lineStep = isCompactMobile ? 14 : 17;
+        ctx.font = `500 ${hudFont}px "JetBrains Mono", monospace`;
+        const maxAllowedW = Math.max(110, plotWidth - 14);
         let maxW = 0;
         for (const ln of lines) {
           const w = ctx.measureText(ln).width;
           if (w > maxW) maxW = w;
         }
-        const boxW = maxW + 20;
-        const boxH = lines.length * 17 + 12;
+        const boxW = Math.min(maxAllowedW, maxW + 16);
+        const boxH = lines.length * lineStep + 10;
         ctx.fillStyle = 'rgba(15, 20, 28, 0.90)';
         ctx.strokeStyle = 'rgba(51, 65, 85, 0.85)';
         ctx.lineWidth = 1;
-        ctx.fillRect(10, 10, boxW, boxH);
-        ctx.strokeRect(10.5, 10.5, boxW - 1, boxH - 1);
+        ctx.fillRect(6, 6, boxW, boxH);
+        ctx.strokeRect(6.5, 6.5, boxW - 1, boxH - 1);
+
+        ctx.beginPath();
+        ctx.rect(7, 7, boxW - 2, boxH - 2);
+        ctx.clip();
 
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         lines.forEach((ln, idx) => {
           ctx.fillStyle = idx === 0 ? '#f8fafc' : '#94a3b8';
-          ctx.fillText(ln, 20, 16 + idx * 17);
+          ctx.fillText(ln, 13, 11 + idx * lineStep);
         });
       }
       ctx.restore();
     }
-  }, [size, plotWidth, plotHeight, tickSize, activeTool]);
+  }, [size, plotWidth, plotHeight, priceAxisWidth, isCompactMobile, tickSize, activeTool]);
 
   const computeHoverInspection = useCallback(
     (x: number, y: number): HoveredInspection => {
@@ -1217,7 +1239,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
               letterCell = row.letters[colIdx];
             }
           }
-          // Even if cursor is not directly on a printed cell in split mode, resolve bracket from unfolded X or row's last cell
           if (!letterCell && activeTool === 'split' && slot.profile.brackets.length > 1) {
             const rel = Math.max(
               0,
@@ -1235,7 +1256,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           }
         }
 
-        // Resolve closest adjacent pair for Merge tool
         if (profileLayouts.length >= 2) {
           let bestDist = Infinity;
           for (let i = 0; i < profileLayouts.length - 1; i++) {
@@ -1287,6 +1307,24 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     const y = e.clientY - rect.top;
 
     e.currentTarget.setPointerCapture(e.pointerId);
+    activePointersRef.current.set(e.pointerId, { x, y });
+
+    // Multi-touch 2-finger pinch-to-zoom initialization
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      pinchStateRef.current = {
+        startDist: dist,
+        startMidX: (pts[0].x + pts[1].x) * 0.5,
+        startMidY: (pts[0].y + pts[1].y) * 0.5,
+        initialZoomX: zoomX,
+        initialPanX: panX,
+        initialPriceMin: effectivePriceRange.min,
+        initialPriceMax: effectivePriceRange.max,
+      };
+      dragStateRef.current = null;
+      return;
+    }
 
     const mode: 'chart' | 'price-axis' | 'time-axis' =
       x > plotWidth ? 'price-axis' : y > plotHeight ? 'time-axis' : 'chart';
@@ -1308,11 +1346,38 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x, y });
+    }
+
+    // Handle 2-finger touch pinch-to-zoom & pan
+    if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const pinch = pinchStateRef.current;
+
+      const scale = dist / pinch.startDist;
+      const nextZoom = Math.max(
+        MIN_ZOOM_X,
+        Math.min(MAX_ZOOM_X, pinch.initialZoomX * scale)
+      );
+      const ratio = nextZoom / pinch.initialZoomX;
+      const rightM = isCompactMobile ? 12 : 28;
+      const distFromRight = plotWidth - rightM - pinch.startMidX + pinch.initialPanX;
+      const panShift = midX - pinch.startMidX;
+      const nextPan = distFromRight * ratio - (plotWidth - rightM - pinch.startMidX) + panShift;
+
+      setZoomX(nextZoom);
+      setPanX(nextPan);
+      return;
+    }
+
     const drag = dragStateRef.current;
     if (drag) {
       const dx = x - drag.startX;
       const dy = y - drag.startY;
-      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
         drag.moved = true;
       }
 
@@ -1327,11 +1392,12 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           });
         }
       } else if (drag.mode === 'price-axis') {
-        // Dragging vertically on Price Axis scales Y range
         const factor = Math.pow(1.006, dy);
         const mid = (drag.initialPriceMax + drag.initialPriceMin) * 0.5;
-        const halfSpan =
-          Math.max(tickSize * 3, (drag.initialPriceMax - drag.initialPriceMin) * 0.5 * factor);
+        const halfSpan = Math.max(
+          tickSize * 3,
+          (drag.initialPriceMax - drag.initialPriceMin) * 0.5 * factor
+        );
         setAutoScaleY(false);
         setManualPriceRange({
           min: mid - halfSpan,
@@ -1350,9 +1416,32 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     drawOverlay();
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+
+    // If 1 finger remains after a 2-finger pinch, reset single-finger baseline cleanly
+    if (activePointersRef.current.size === 1) {
+      const [remPt] = Array.from(activePointersRef.current.values());
+      dragStateRef.current = {
+        mode: 'chart',
+        startX: remPt.x,
+        startY: remPt.y,
+        initialPanX: panX,
+        initialZoomX: zoomX,
+        initialPriceMin: effectivePriceRange.min,
+        initialPriceMax: effectivePriceRange.max,
+        moved: true,
+      };
+    }
+
     const drag = dragStateRef.current;
-    dragStateRef.current = null;
+    if (activePointersRef.current.size === 0) {
+      dragStateRef.current = null;
+    }
+
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
@@ -1365,6 +1454,12 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     if (x > plotWidth || y > plotHeight) return;
 
     const info = computeHoverInspection(x, y);
+
+    // On touch tap, keep inspection visible at tapped coordinate
+    if (e.pointerType === 'touch') {
+      hoverRef.current = info;
+      drawOverlay();
+    }
 
     if (activeTool === 'split' && info.profile && info.letterCell) {
       if (info.letterCell.bracketIndex > 0) {
@@ -1383,7 +1478,8 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     }
   };
 
-  const handlePointerLeave = () => {
+  const handlePointerLeave = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch') return;
     hoverRef.current = null;
     drawOverlay();
   };
@@ -1407,7 +1503,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
-    // Wheel over Price Axis or Ctrl/Alt/Shift + Wheel scales Y price axis
     if (x > plotWidth || e.ctrlKey || e.metaKey || e.altKey) {
       const anchorPrice = yToPrice(Math.min(plotHeight, Math.max(0, y)));
       const factor = e.deltaY > 0 ? 1.12 : 0.89;
@@ -1420,13 +1515,13 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       return;
     }
 
-    // Horizontal zoom on wheel
     const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
     const nextZoom = Math.max(MIN_ZOOM_X, Math.min(MAX_ZOOM_X, zoomX * zoomFactor));
     if (nextZoom !== zoomX) {
       const ratio = nextZoom / zoomX;
-      const distFromRight = plotWidth - 28 - x + panX;
-      const nextPan = distFromRight * ratio - (plotWidth - 28 - x);
+      const rightM = isCompactMobile ? 12 : 28;
+      const distFromRight = plotWidth - rightM - x + panX;
+      const nextPan = distFromRight * ratio - (plotWidth - rightM - x);
       setZoomX(nextZoom);
       setPanX(nextPan);
     }
@@ -1456,14 +1551,14 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         aria-label="Bitcoin TPO and Volume Profile interactive chart canvas"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={handlePointerUpOrCancel}
+        onPointerCancel={handlePointerUpOrCancel}
         onPointerLeave={handlePointerLeave}
         onDoubleClick={handleDoubleClick}
         onWheel={handleWheel}
         className={`absolute inset-0 block ${cursorClass}`}
       />
 
-      {/* Subtle Auto-Scale Pill on Bottom-Right Corner of Price Axis */}
       <button
         type="button"
         onClick={() => {
@@ -1473,7 +1568,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
           });
         }}
         title="Toggle automatic price axis scaling (or double-click price axis)"
-        className={`absolute right-1.5 bottom-1 px-2 py-0.5 text-[10px] font-mono-tabular font-semibold rounded border transition-colors ${
+        className={`absolute right-1 bottom-0.5 px-1.5 py-0.5 text-[9.5px] sm:text-[10px] font-mono-tabular font-semibold rounded border transition-colors ${
           autoScaleY
             ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
             : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-slate-200'
@@ -1486,5 +1581,9 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
 };
 
 function slotCellCanRead(cellWidth: number): boolean {
-  return cellWidth >= 7;
+  return cellWidth >= 6.5;
+}
+
+function brCloseFallback(c: KlineBar): number {
+  return c.open;
 }

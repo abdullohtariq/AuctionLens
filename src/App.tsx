@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
+import { MobileStatsDrawer } from './components/MobileStatsDrawer';
 import { ReplayBar } from './components/ReplayBar';
 import { SessionStatsPanel } from './components/SessionStatsPanel';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -61,6 +63,7 @@ export const App: React.FC = () => {
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState<InteractionTool>('cursor');
   const [showRightPanel, setShowRightPanel] = useState<boolean>(true);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [resetViewSignal, setResetViewSignal] = useState<number>(0);
   const [statusAnnouncement, setStatusAnnouncement] = useState<string>('');
@@ -89,7 +92,6 @@ export const App: React.FC = () => {
     errorMessage: null,
   });
 
-  // Mutable refs for latest stream & worker state
   const workerClientRef = useRef<TpoWorkerClient | null>(null);
   const barsRef = useRef<KlineBar[]>([]);
   const tradesRef = useRef<AggTrade[]>([]);
@@ -102,7 +104,6 @@ export const App: React.FC = () => {
   opsRef.current = operations;
   cutoffRef.current = replayCutoffMs;
 
-  // Hydrate persisted user settings from IndexedDB on startup
   useEffect(() => {
     let active = true;
     (async () => {
@@ -129,7 +130,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Persist user preferences when modified
   useEffect(() => {
     if (!prefsHydratedRef.current) return;
     void marketCache.setPreference('sessionConfig', sessionConfig);
@@ -155,7 +155,6 @@ export const App: React.FC = () => {
     void marketCache.setPreference('viewMode', viewMode);
   }, [viewMode]);
 
-  // Instantiate dedicated TPO Web Worker client
   useEffect(() => {
     const client = new TpoWorkerClient((res) => {
       setProfiles(res.profiles);
@@ -172,7 +171,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Recompute profiles inside Web Worker whenever parameters, split/merge ops, or replay cutoff change
   useEffect(() => {
     workerClientRef.current?.updateParams({
       config: sessionConfig,
@@ -181,7 +179,6 @@ export const App: React.FC = () => {
     });
   }, [sessionConfig, operations, replayActive, replayCutoffMs]);
 
-  // Load Historical Data (Klines + Trade Volume Backfill) & Connect Live WebSocket Feed
   useEffect(() => {
     const abortCtrl = new AbortController();
     let liveTradePersistBuffer: AggTrade[] = [];
@@ -214,7 +211,6 @@ export const App: React.FC = () => {
       });
     };
 
-    // 1. Paginate & repair historical 1m Klines + backfill real AggTrades
     (async () => {
       try {
         const { bars, gapsRepaired } = await loadHistoricalKlines({
@@ -248,7 +244,6 @@ export const App: React.FC = () => {
         }));
         pushFullDatasetToWorker();
 
-        // 2. Backfill real trade-by-trade aggTrades for exact Volume Profile
         await backfillHistoricalAggTrades({
           market,
           startTimeMs: startMs,
@@ -280,7 +275,6 @@ export const App: React.FC = () => {
       }
     })();
 
-    // 3. Connect Live Binance WebSocket stream (@kline_1m + @aggTrade)
     const socket = new BinanceLiveSocket(market, {
       onStatusChange: (status, attempt, errorMsg) => {
         if (abortCtrl.signal.aborted) return;
@@ -294,7 +288,6 @@ export const App: React.FC = () => {
       onBatch: ({ barUpdates, closedBars, trades, lastMessageTime }) => {
         if (abortCtrl.signal.aborted) return;
 
-        // Merge bar updates into main-thread candle list
         if (barUpdates.length > 0) {
           const nextBars = barsRef.current.slice();
           for (const upd of barUpdates) {
@@ -336,7 +329,6 @@ export const App: React.FC = () => {
           lastMessageTime,
         }));
 
-        // Only stream live deltas into active chart when not paused in historical replay
         if (cutoffRef.current === null) {
           workerClientRef.current?.appendLive({
             barUpdates,
@@ -346,7 +338,6 @@ export const App: React.FC = () => {
         }
       },
       onReconnectedAfterGap: () => {
-        // Automatically repair any missed minutes while WebSocket was disconnected
         const lastKnownOpen =
           barsRef.current.length > 0
             ? barsRef.current[barsRef.current.length - 1].openTime - 60_000
@@ -389,7 +380,6 @@ export const App: React.FC = () => {
     };
   }, [market, historyDays]);
 
-  // Market Replay Playback Timer
   useEffect(() => {
     if (!replayActive || !replayPlaying) return;
     const timer = setInterval(() => {
@@ -410,7 +400,6 @@ export const App: React.FC = () => {
     return () => clearInterval(timer);
   }, [replayActive, replayPlaying, replaySpeed]);
 
-  // Visible 1m bars respecting Replay cutoff
   const visibleBars1m = useMemo(() => {
     if (!replayActive || replayCutoffMs === null) return bars1m;
     let lo = 0;
@@ -436,10 +425,20 @@ export const App: React.FC = () => {
       ? ((lastPrice - latestSessionOpenPrice) / latestSessionOpenPrice) * 100
       : null;
 
+  const activeSummaryProfile = useMemo(() => {
+    if (profiles.length === 0) return null;
+    if (selectedProfileId) {
+      return (
+        profiles.find((p) => p.id === selectedProfileId) ??
+        profiles[profiles.length - 1]
+      );
+    }
+    return profiles[profiles.length - 1];
+  }, [profiles, selectedProfileId]);
+
   const handleToggleReplay = useCallback(() => {
     setReplayActive((prev) => {
       if (!prev) {
-        // Start replay 24h prior to latest bar (or midpoint of loaded bars)
         const n = barsRef.current.length;
         if (n > 20) {
           const defaultStartIdx = Math.max(10, n - Math.min(1440, Math.floor(n * 0.4)));
@@ -499,8 +498,7 @@ export const App: React.FC = () => {
     bars1m.length > 0 ? bars1m[bars1m.length - 1].openTime : Date.now();
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#090c10] text-slate-100 overflow-hidden">
-      {/* Screen-reader live status region outside toolbar */}
+    <div className="h-screen h-[100dvh] w-screen flex flex-col bg-[#090c10] text-slate-100 overflow-hidden">
       <p role="status" className="sr-only">
         {statusAnnouncement}
       </p>
@@ -555,26 +553,26 @@ export const App: React.FC = () => {
         onOpenSettings={() => setSettingsOpen(true)}
         showRightPanel={showRightPanel}
         onToggleRightPanel={() => setShowRightPanel((v) => !v)}
+        mobileDrawerOpen={mobileDrawerOpen}
+        onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
         connection={connection}
       />
 
-      {/* Error / Regional Feed Notice Banner if Applicable */}
       {connection.errorMessage && connection.status === 'error' && (
-        <div className="px-3 py-1.5 bg-rose-950/80 border-b border-rose-500/40 text-rose-200 text-xs flex items-center justify-between">
-          <span>{connection.errorMessage}</span>
+        <div className="px-3 py-1.5 bg-rose-950/80 border-b border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-2">
+          <span className="truncate">{connection.errorMessage}</span>
           {market === 'perp' && (
             <button
               type="button"
               onClick={() => setMarket('spot')}
-              className="px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 font-medium"
+              className="px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 font-medium shrink-0"
             >
-              Switch to Global Spot Feed
+              Switch to Spot
             </button>
           )}
         </div>
       )}
 
-      {/* Historical Market Replay Transport Bar */}
       {replayActive && replayCutoffMs !== null && (
         <ReplayBar
           minTimeMs={minTimelineMs}
@@ -606,7 +604,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Main Workspace: Interactive Canvas + Optional Session Stats Inspector */}
+      {/* Main Workspace: Full-Width Chart on Mobile + Docked Inspector on Desktop */}
       <main className="flex-1 flex min-h-0 overflow-hidden">
         <div className="flex-1 min-w-0 h-full relative">
           <TpoCanvasChart
@@ -634,6 +632,7 @@ export const App: React.FC = () => {
             tickSize={sessionConfig.tickSize}
             valueAreaPct={sessionConfig.valueAreaPct}
             lastPrice={lastPrice}
+            variant="sidebar"
             onSelectProfile={setSelectedProfileId}
             onSplitProfile={handleSplitProfile}
             onMergeProfiles={handleMergeProfiles}
@@ -641,13 +640,55 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Terminal Diagnostics Status Footer */}
-      <footer className="h-6 px-3 bg-[#0c1017] border-t border-slate-800/90 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 shrink-0 overflow-x-auto gap-4">
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="text-slate-300 font-semibold">
-            BINANCE {market === 'spot' ? 'SPOT' : 'USD-M PERP'} · BTC/USDT
+      {/* Mobile At-a-Glance Auction Summary Strip (< 1024px) */}
+      {activeSummaryProfile && (
+        <button
+          type="button"
+          onClick={() => setMobileDrawerOpen(true)}
+          aria-controls="mobile-stats-drawer"
+          aria-expanded={mobileDrawerOpen}
+          className="lg:hidden flex items-center justify-between gap-1.5 px-2 py-1.5 bg-[#121822] border-t border-slate-800 text-[10px] sm:text-[11px] font-mono-tabular shrink-0 text-left overflow-hidden"
+        >
+          <div className="flex items-center gap-2 min-w-0 truncate">
+            <span className="font-sans font-semibold text-slate-200 shrink-0">
+              {activeSummaryProfile.label}
+            </span>
+            <span className="text-amber-400 font-semibold shrink-0">
+              POC {activeSummaryProfile.pocPrice.toLocaleString('en-US')}
+            </span>
+            <span className="text-cyan-300 shrink-0">
+              VAH{' '}
+              {(activeSummaryProfile.vahPrice + sessionConfig.tickSize).toLocaleString(
+                'en-US'
+              )}
+            </span>
+            <span className="text-indigo-300 shrink-0">
+              VAL {activeSummaryProfile.valPrice.toLocaleString('en-US')}
+            </span>
+            <span
+              className={`shrink-0 ${
+                activeSummaryProfile.cumulativeDelta >= 0
+                  ? 'text-emerald-400'
+                  : 'text-rose-400'
+              }`}
+            >
+              Δ {activeSummaryProfile.cumulativeDelta >= 0 ? '+' : ''}
+              {Math.round(activeSummaryProfile.cumulativeDelta)}
+            </span>
+          </div>
+          <span className="flex items-center text-sky-400 font-sans font-medium shrink-0">
+            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
           </span>
-          <span>
+        </button>
+      )}
+
+      {/* Terminal Diagnostics Status Footer */}
+      <footer className="h-6 px-2 sm:px-3 bg-[#0c1017] border-t border-slate-800/90 flex items-center justify-between text-[10px] sm:text-[11px] font-mono-tabular text-slate-400 shrink-0 overflow-hidden gap-2">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 truncate">
+          <span className="text-slate-300 font-semibold shrink-0">
+            {market === 'spot' ? 'SPOT' : 'PERP'} · BTC/USDT
+          </span>
+          <span className="shrink-0">
             WS:{' '}
             <strong
               className={
@@ -658,20 +699,20 @@ export const App: React.FC = () => {
             >
               {connection.status.toUpperCase()}
               {connection.reconnectAttempt > 0
-                ? ` (retry #${connection.reconnectAttempt})`
+                ? ` (#${connection.reconnectAttempt})`
                 : ''}
             </strong>
           </span>
-          <span>
+          <span className="shrink-0">
             Profiles: <strong className="text-slate-200">{profiles.length}</strong>
           </span>
-          <span>
+          <span className="hidden md:inline shrink-0">
             1m Bars:{' '}
             <strong className="text-slate-200">
               {workerStats.activeBarCount.toLocaleString('en-US')}
             </strong>
           </span>
-          <span>
+          <span className="hidden sm:inline shrink-0">
             Trades:{' '}
             <strong className="text-slate-200">
               {workerStats.activeTradeCount.toLocaleString('en-US')}
@@ -680,16 +721,41 @@ export const App: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {connection.missingGapsRepaired > 0 && (
-            <span className="text-sky-400">
-              Gaps Repaired: {connection.missingGapsRepaired}
+            <span className="hidden sm:inline text-sky-400">
+              Gaps: {connection.missingGapsRepaired}
             </span>
           )}
-          <span>API Wt: {connection.rateLimitWeightUsed}/1200</span>
-          <span>Worker: {workerStats.computeTimeMs}ms</span>
+          <span className="hidden md:inline">
+            API Wt: {connection.rateLimitWeightUsed}/1200
+          </span>
+          <span>{workerStats.computeTimeMs}ms</span>
         </div>
       </footer>
+
+      {/* Mobile Swipeable Session Statistics Drawer */}
+      <MobileStatsDrawer open={mobileDrawerOpen} onOpenChange={setMobileDrawerOpen}>
+        <SessionStatsPanel
+          profiles={profiles}
+          selectedProfileId={selectedProfileId}
+          tickSize={sessionConfig.tickSize}
+          valueAreaPct={sessionConfig.valueAreaPct}
+          lastPrice={lastPrice}
+          variant="drawer"
+          onSelectProfile={(id) => {
+            setSelectedProfileId(id);
+          }}
+          onSplitProfile={(id, idx) => {
+            handleSplitProfile(id, idx);
+            setMobileDrawerOpen(false);
+          }}
+          onMergeProfiles={(firstId, secondId) => {
+            handleMergeProfiles(firstId, secondId);
+            setMobileDrawerOpen(false);
+          }}
+        />
+      </MobileStatsDrawer>
 
       {/* Native Accessible Modal Settings Dialog */}
       <SettingsDialog

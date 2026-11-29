@@ -14,7 +14,7 @@ export interface ReplayBarProps {
   maxTimeMs: number;
   currentCutoffMs: number;
   playing: boolean;
-  speedMultiplier: number; // minutes advanced per tick
+  speedMultiplier: number;
   bracketMinutes: number;
   onTogglePlay: () => void;
   onSeek: (timestampMs: number) => void;
@@ -38,21 +38,22 @@ export const ReplayBar: React.FC<ReplayBarProps> = ({
   onSpeedChange,
   onExitReplay,
 }) => {
-  const formattedTime = new Date(currentCutoffMs).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  const formattedTime =
+    new Date(currentCutoffMs).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-1.5 bg-[#121926] border-b border-sky-500/30 text-xs shrink-0">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#121926] border-b border-sky-500/30 text-xs shrink-0">
       <div className="flex items-center gap-2">
         <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 font-semibold uppercase tracking-wider text-[10px]">
-          Market Replay
+          Replay
         </span>
-        <span className="font-mono-tabular text-slate-200 font-medium">
+        <span className="font-mono-tabular text-slate-200 font-medium text-[11px] sm:text-xs">
           {formattedTime}
         </span>
       </div>
 
       {/* Transport Controls */}
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 flex-wrap">
         <button
           type="button"
           onClick={() => onStepMinutes(-bracketMinutes)}
@@ -77,7 +78,7 @@ export const ReplayBar: React.FC<ReplayBarProps> = ({
           type="button"
           onClick={onTogglePlay}
           aria-label={playing ? 'Pause market replay' : 'Play market replay'}
-          className="flex items-center gap-1 px-3 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold"
+          className="flex items-center gap-1 px-2.5 sm:px-3 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold"
         >
           {playing ? (
             <>
@@ -116,18 +117,27 @@ export const ReplayBar: React.FC<ReplayBarProps> = ({
           aria-label="Replay speed"
           value={speedMultiplier}
           onChange={(e) => onSpeedChange(Number(e.target.value))}
-          className="ml-1 bg-slate-800 text-slate-200 border border-slate-700 rounded px-2 py-1 font-mono-tabular"
+          className="bg-slate-800 text-slate-200 border border-slate-700 rounded px-1.5 py-1 font-mono-tabular text-[11px] sm:text-xs"
         >
           {SPEED_OPTIONS.map((sp) => (
             <option key={sp} value={sp}>
-              {sp}m / tick
+              {sp}m/t
             </option>
           ))}
         </select>
+
+        <button
+          type="button"
+          onClick={onExitReplay}
+          aria-label="Exit market replay"
+          className="flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-medium sm:hidden"
+        >
+          <X className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
       </div>
 
       {/* Timeline Scrubber */}
-      <div className="flex items-center gap-2 flex-1 min-w-[180px] max-w-md">
+      <div className="flex items-center gap-2 w-full sm:flex-1 sm:min-w-[160px] sm:max-w-md">
         <input
           type="range"
           aria-label="Replay timeline position"
@@ -143,7 +153,7 @@ export const ReplayBar: React.FC<ReplayBarProps> = ({
       <button
         type="button"
         onClick={onExitReplay}
-        className="flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-medium"
+        className="hidden sm:flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 font-medium"
       >
         <X className="w-3.5 h-3.5" aria-hidden="true" />
         <span>Exit to Live</span>

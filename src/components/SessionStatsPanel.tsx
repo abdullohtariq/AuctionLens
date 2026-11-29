@@ -14,6 +14,7 @@ export interface SessionStatsPanelProps {
   tickSize: number;
   valueAreaPct: number;
   lastPrice: number | null;
+  variant?: 'sidebar' | 'drawer';
   onSelectProfile: (id: string) => void;
   onSplitProfile: (profileId: string, splitBracketIndex: number) => void;
   onMergeProfiles: (firstId: string, secondId: string) => void;
@@ -33,15 +34,21 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
   tickSize,
   valueAreaPct,
   lastPrice,
+  variant = 'sidebar',
   onSelectProfile,
   onSplitProfile,
   onMergeProfiles,
 }) => {
   const [splitIdxInput, setSplitIdxInput] = useState<number>(1);
 
+  const wrapperClass =
+    variant === 'sidebar'
+      ? 'hidden lg:flex w-76 bg-[#0f141c] border-l border-slate-800/90 flex-col shrink-0 overflow-y-auto terminal-scroller text-xs'
+      : 'flex w-full bg-[#0f141c] flex-col text-xs';
+
   if (profiles.length === 0) {
     return (
-      <aside className="w-72 bg-[#0f141c] border-l border-slate-800/90 p-4 flex flex-col justify-center items-center text-center text-xs text-slate-400 shrink-0">
+      <aside className={`${wrapperClass} p-4 justify-center items-center text-center text-slate-400`}>
         Loading BTC/USDT market profiles…
       </aside>
     );
@@ -74,11 +81,8 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
     Math.min(Math.max(1, profile.brackets.length - 1), splitIdxInput)
   );
 
-  return (
-    <aside
-      aria-label="Session statistics and auction levels"
-      className="w-76 bg-[#0f141c] border-l border-slate-800/90 flex flex-col shrink-0 overflow-y-auto terminal-scroller text-xs"
-    >
+  const InnerContent = (
+    <>
       {/* Selected Session Switcher Header */}
       <div className="p-3 border-b border-slate-800/90 bg-[#131923]">
         <div className="flex items-center justify-between gap-1 mb-1.5">
@@ -87,7 +91,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
             disabled={!prevProfile}
             onClick={() => prevProfile && onSelectProfile(prevProfile.id)}
             aria-label="Previous session profile"
-            className="p-1 rounded bg-slate-800/70 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
+            className="p-1.5 rounded bg-slate-800/70 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
           >
             <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
@@ -106,7 +110,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
             disabled={!nextProfile}
             onClick={() => nextProfile && onSelectProfile(nextProfile.id)}
             aria-label="Next session profile"
-            className="p-1 rounded bg-slate-800/70 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
+            className="p-1.5 rounded bg-slate-800/70 hover:bg-slate-700 disabled:opacity-30 text-slate-300"
           >
             <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
@@ -286,17 +290,13 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
           </span>
         </div>
 
-        {/* Aggressor Buy vs Sell Bar */}
         <div>
           <div className="flex justify-between text-[10px] font-mono-tabular text-slate-400 mb-1">
             <span className="text-emerald-400">Buy {buyPct}%</span>
             <span className="text-rose-400">Sell {100 - buyPct}%</span>
           </div>
           <div className="w-full h-1.5 rounded-full bg-rose-500/50 overflow-hidden flex">
-            <div
-              style={{ width: `${buyPct}%` }}
-              className="h-full bg-emerald-400"
-            />
+            <div style={{ width: `${buyPct}%` }} className="h-full bg-emerald-400" />
           </div>
         </div>
       </div>
@@ -340,7 +340,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
         )}
       </div>
 
-      {/* Precision Split & Merge Controls for Selected Profile */}
+      {/* Precision Split & Merge Controls */}
       <div className="p-3 border-b border-slate-800/90 space-y-2">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
           Split / Merge Selected Profile
@@ -352,7 +352,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
               aria-label="Bracket letter to split profile at"
               value={clampedSplitIdx}
               onChange={(e) => setSplitIdxInput(Number(e.target.value))}
-              className="flex-1 bg-[#161d29] border border-slate-700 rounded px-2 py-1 text-slate-200 font-mono-tabular"
+              className="flex-1 min-w-0 bg-[#161d29] border border-slate-700 rounded px-2 py-1.5 text-slate-200 font-mono-tabular"
             >
               {profile.brackets.slice(1).map((b, i) => (
                 <option key={b.openTime} value={i + 1}>
@@ -363,7 +363,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
             <button
               type="button"
               onClick={() => onSplitProfile(profile.id, clampedSplitIdx)}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-medium"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-medium shrink-0"
             >
               <Scissors className="w-3 h-3" aria-hidden="true" />
               <span>Split</span>
@@ -380,7 +380,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
             type="button"
             disabled={!prevProfile}
             onClick={() => prevProfile && onMergeProfiles(prevProfile.id, profile.id)}
-            className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-35 text-sky-300 border border-sky-500/30 font-medium"
+            className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-35 text-sky-300 border border-sky-500/30 font-medium"
           >
             <GitMerge className="w-3 h-3" aria-hidden="true" />
             <span>Merge Prev</span>
@@ -389,7 +389,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
             type="button"
             disabled={!nextProfile}
             onClick={() => nextProfile && onMergeProfiles(profile.id, nextProfile.id)}
-            className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-35 text-sky-300 border border-sky-500/30 font-medium"
+            className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-35 text-sky-300 border border-sky-500/30 font-medium"
           >
             <GitMerge className="w-3 h-3" aria-hidden="true" />
             <span>Merge Next</span>
@@ -417,7 +417,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
                   key={np.id}
                   type="button"
                   onClick={() => onSelectProfile(np.id)}
-                  className="w-full flex items-center justify-between px-2 py-1 rounded bg-[#161d29] hover:bg-slate-800 border border-slate-800 text-left font-mono-tabular text-[11px]"
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded bg-[#161d29] hover:bg-slate-800 border border-slate-800 text-left font-mono-tabular text-[11px]"
                 >
                   <span className="text-slate-300 truncate max-w-[95px]">
                     {np.label}
@@ -441,6 +441,16 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
           </div>
         )}
       </div>
+    </>
+  );
+
+  if (variant === 'drawer') {
+    return <div className={wrapperClass}>{InnerContent}</div>;
+  }
+
+  return (
+    <aside aria-label="Session statistics and auction levels" className={wrapperClass}>
+      {InnerContent}
     </aside>
   );
 };
