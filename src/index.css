@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-terminal: #090c10;
+  --bg-panel: #0f141c;
+  --bg-elevated: #161d29;
+  --border-subtle: #1e293b;
+  --accent-primary: #38bdf8;
+  --scrollbar-thumb: #334155;
+  --scrollbar-track: #0f141c;
+  accent-color: var(--accent-primary);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-terminal);
+  color: #e2e8f0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background-color: rgba(56, 189, 248, 0.28);
+  color: #f8fafc;
+}
+
+/* Scrollbar customization with WCAG >=3:1 contrast & legacy WebKit fallback */
+.terminal-scroller {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: auto;
+}
+
+@supports not (scrollbar-color: auto) {
+  .terminal-scroller {
+    scrollbar-width: auto;
+  }
+  .terminal-scroller::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .terminal-scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 4px;
+  }
+  .terminal-scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Native modal dialog scroll containment & backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(3, 7, 18, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+/* Accessible toolbar toggle button styling bound directly to ARIA state */
+[role="toolbar"] button {
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  user-select: none;
+}
+
+[role="toolbar"] button:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+[role="toolbar"] button[aria-pressed="true"] {
+  background-color: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.55);
+}
+
+[role="toolbar"] button[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* User-interacted validity styling (excluding range sliders) */
+input:not(input[type="range"]):user-invalid {
+  border-color: #f87171;
+}
+
+@media (hover: hover) {
+  [role="toolbar"] button:not([aria-pressed="true"]):not([aria-disabled="true"]):hover {
+    background-color: rgba(148, 163, 184, 0.12);
+    color: #f8fafc;
+  }
+}
