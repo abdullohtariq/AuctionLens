@@ -1,14 +1,18 @@
 import type { AggTrade, KlineBar, MarketType } from '../core/types';
 
-const SPOT_WS_URLS = [
-  'wss://data-stream.binance.vision/stream?streams=btcusdt@kline_1m/btcusdt@aggTrade',
-  'wss://stream.binance.com:9443/stream?streams=btcusdt@kline_1m/btcusdt@aggTrade',
-  'wss://stream.binance.com:443/stream?streams=btcusdt@kline_1m/btcusdt@aggTrade',
-];
+function buildSpotWsUrls(symbolLower: string): string[] {
+  return [
+    `wss://data-stream.binance.vision/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
+    `wss://stream.binance.com:9443/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
+    `wss://stream.binance.com:443/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
+  ];
+}
 
-const PERP_WS_URLS = [
-  'wss://fstream.binance.com/stream?streams=btcusdt@kline_1m/btcusdt@aggTrade',
-];
+function buildPerpWsUrls(symbolLower: string): string[] {
+  return [
+    `wss://fstream.binance.com/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
+  ];
+}
 
 interface WsCombinedEnvelope {
   stream: string;
@@ -20,18 +24,18 @@ interface WsKlinePayload {
   E: number;
   s: string;
   k: {
-    t: number; // Kline start time
-    T: number; // Kline close time
+    t: number;
+    T: number;
     o: string;
     c: string;
     h: string;
     l: string;
     v: string;
     n: number;
-    x: boolean; // Is this kline closed?
+    x: boolean;
     q: string;
-    V: string; // Taker buy base asset volume
-    Q: string; // Taker buy quote asset volume
+    V: string;
+    Q: string;
   };
 }
 
@@ -63,6 +67,7 @@ export interface LiveFeedCallbacks {
 export class BinanceLiveSocket {
   private ws: WebSocket | null = null;
   private market: MarketType;
+  private symbolLower: string;
   private callbacks: LiveFeedCallbacks;
   private disposed = false;
   private reconnectAttempt = 0;
@@ -73,13 +78,13 @@ export class BinanceLiveSocket {
   private lastMessageAt = 0;
   private hadPreviousConnection = false;
 
-  // 100ms micro-batch buffers for smooth high-frequency tick ingestion
   private pendingBarByOpenTime = new Map<number, KlineBar>();
   private pendingClosedBars: KlineBar[] = [];
   private pendingTrades: AggTrade[] = [];
 
-  constructor(market: MarketType, callbacks: LiveFeedCallbacks) {
+  constructor(market: MarketType, callbacks: LiveFeedCallbacks, symbol = 'BTCUSDT') {
     this.market = market;
+    this.symbolLower = symbol.toLowerCase();
     this.callbacks = callbacks;
   }
 
@@ -94,7 +99,10 @@ export class BinanceLiveSocket {
     if (this.disposed) return;
     this.cleanupSocketOnly();
 
-    const urls = this.market === 'spot' ? SPOT_WS_URLS : PERP_WS_URLS;
+    const urls =
+      this.market === 'spot'
+        ? buildSpotWsUrls(this.symbolLower)
+        : buildPerpWsUrls(this.symbolLower);
     const url = urls[this.urlIndex % urls.length];
 
     this.callbacks.onStatusChange(
@@ -208,8 +216,7 @@ export class BinanceLiveSocket {
   private checkWatchdog(): void {
     if (this.disposed || !this.ws) return;
     if (this.ws.readyState === WebSocket.OPEN && this.lastMessageAt > 0) {
-      // BTC/USDT trades multiple times per second; 20s silence indicates zombie socket
-      if (Date.now() - this.lastMessageAt > 20_000) {
+      if (Date.now() - this.lastMessageAt > 30_000) {
         this.urlIndex++;
         this.ws.close();
       }

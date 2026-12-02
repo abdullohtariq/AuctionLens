@@ -1,5 +1,11 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
+import {
+  buildTickLadder,
+  computeAutoTickSize,
+  formatInstrumentPrice,
+} from '../core/instruments';
+import { computeTpoProfiles } from '../core/tpoEngine';
 import type { AggTrade, KlineBar } from '../core/types';
 import { findMissingKlineRanges } from '../services/binanceRest';
 import { AuctionLensCache } from '../services/indexedDbCache';
@@ -70,5 +76,73 @@ describe('IndexedDB Local Market Cache', () => {
     const cachedTrades = await cache.getTrades('spot', t0, t0 + 60_000);
     expect(cachedTrades).toHaveLength(3);
     expect(cachedTrades.map((t) => t.id)).toEqual([101, 102, 103]);
+
+    // Verify per-symbol isolation (ETHUSDT vs SOLUSDT vs BTCUSDT)
+    await cache.putKlines('spot', [dummyBar(t0)], 'SOLUSDT');
+    const solBars = await cache.getKlines('spot', t0, t0 + 120_000, 'SOLUSDT');
+    const ethBars = await cache.getKlines('spot', t0, t0 + 120_000, 'ETHUSDT');
+    expect(solBars).toHaveLength(1);
+    expect(ethBars).toHaveLength(0);
+  });
+});
+
+describe('Multi-Crypto Auto-Tick & Sub-Cent TPO Precision', () => {
+  it('computes sensible auto-ticks and TPO profiles for ETH, SOL, DOGE, and PEPE', () => {
+    const ethTick = computeAutoTickSize(3200, 140);
+    const solTick = computeAutoTickSize(185, 9);
+    const dogeTick = computeAutoTickSize(0.35, 0.025);
+    const pepeTick = computeAutoTickSize(0.000018, 0.0000018);
+
+    expect(ethTick).toBeGreaterThanOrEqual(2);
+    expect(ethTick).toBeLessThanOrEqual(10);
+    expect(solTick).toBeGreaterThanOrEqual(0.1);
+    expect(solTick).toBeLessThanOrEqual(1);
+    expect(dogeTick).toBeGreaterThanOrEqual(0.0002);
+    expect(dogeTick).toBeLessThanOrEqual(0.002);
+    expect(pepeTick).toBeGreaterThanOrEqual(1e-8);
+    expect(pepeTick).toBeLessThanOrEqual(2e-7);
+
+    expect(buildTickLadder(185, solTick).length).toBeGreaterThanOrEqual(5);
+    expect(formatInstrumentPrice(0.3542, 0.0005)).toBe('0.3542');
+
+    // Verify sub-cent DOGE TPO calculation produces distinct multi-row Value Area & POC
+    const dayStart = Date.UTC(2026, 11, 1, 0, 0, 0);
+    const m30 = 30 * 60_000;
+    const dogeBars: KlineBar[] = [
+      {
+        ...dummyBar(dayStart),
+        open: 0.351,
+        low: 0.35,
+        high: 0.354,
+        close: 0.353,
+      },
+      {
+        ...dummyBar(dayStart + m30),
+        open: 0.353,
+        low: 0.3515,
+        high: 0.356,
+        close: 0.355,
+      },
+    ];
+    const profiles = computeTpoProfiles({
+      bars: dogeBars,
+      trades: [],
+      config: {
+        mode: 'daily',
+        openHourUTC: 0,
+        openMinuteUTC: 0,
+        customDurationMinutes: 480,
+        bracketMinutes: 30,
+        ibBrackets: 2,
+        valueAreaPct: 70,
+        tickSize: 0.0005,
+      },
+      referenceNowMs: dayStart + 3 * m30,
+    });
+
+    expect(profiles).toHaveLength(1);
+    expect(profiles[0].rows.length).toBeGreaterThan(8);
+    expect(profiles[0].pocPrice).toBeGreaterThanOrEqual(0.3515);
+    expect(profiles[0].pocPrice).toBeLessThanOrEqual(0.354);
   });
 });

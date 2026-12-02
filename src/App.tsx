@@ -4,8 +4,16 @@ import { MobileStatsDrawer } from './components/MobileStatsDrawer';
 import { ReplayBar } from './components/ReplayBar';
 import { SessionStatsPanel } from './components/SessionStatsPanel';
 import { SettingsDialog } from './components/SettingsDialog';
+import { SymbolSearchDialog } from './components/SymbolSearchDialog';
 import { TopToolbar } from './components/TopToolbar';
 import { InteractionTool, TpoCanvasChart } from './components/TpoCanvasChart';
+import {
+  computeAutoTickSize,
+  FEATURED_INSTRUMENTS,
+  formatInstrumentPrice,
+  getBaseAssetFromSymbol,
+  type CryptoInstrument,
+} from './core/instruments';
 import { DEFAULT_DISPLAY_SETTINGS, THEME_PRESETS } from './core/themes';
 import type {
   AggTrade,
@@ -43,6 +51,7 @@ const DEFAULT_SESSION_CONFIG: SessionConfig = {
 };
 
 export const App: React.FC = () => {
+  const [symbol, setSymbol] = useState<string>('BTCUSDT');
   const [market, setMarket] = useState<MarketType>('spot');
   const [viewMode, setViewMode] = useState<ChartViewMode>('tpo');
   const [candleInterval, setCandleInterval] = useState<CandleInterval>('15m');
@@ -65,6 +74,7 @@ export const App: React.FC = () => {
   const [showRightPanel, setShowRightPanel] = useState<boolean>(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [symbolSearchOpen, setSymbolSearchOpen] = useState<boolean>(false);
   const [resetViewSignal, setResetViewSignal] = useState<number>(0);
   const [statusAnnouncement, setStatusAnnouncement] = useState<string>('');
 
@@ -99,23 +109,36 @@ export const App: React.FC = () => {
   const opsRef = useRef<ProfileOperation[]>(operations);
   const cutoffRef = useRef<number | null>(replayCutoffMs);
   const prefsHydratedRef = useRef(false);
+  const pendingAutoTickRef = useRef<boolean>(false);
 
   configRef.current = sessionConfig;
   opsRef.current = operations;
   cutoffRef.current = replayCutoffMs;
 
+  const baseAsset = useMemo(() => getBaseAssetFromSymbol(symbol), [symbol]);
+
   useEffect(() => {
     let active = true;
     (async () => {
-      const [savedConfig, savedDisplay, savedColors, savedMarket, savedView] =
-        await Promise.all([
-          marketCache.getPreference<SessionConfig>('sessionConfig'),
-          marketCache.getPreference<ChartDisplaySettings>('display'),
-          marketCache.getPreference<ChartThemeColors>('colors'),
-          marketCache.getPreference<MarketType>('market'),
-          marketCache.getPreference<ChartViewMode>('viewMode'),
-        ]);
+      const [
+        savedSymbol,
+        savedConfig,
+        savedDisplay,
+        savedColors,
+        savedMarket,
+        savedView,
+      ] = await Promise.all([
+        marketCache.getPreference<string>('symbol'),
+        marketCache.getPreference<SessionConfig>('sessionConfig'),
+        marketCache.getPreference<ChartDisplaySettings>('display'),
+        marketCache.getPreference<ChartThemeColors>('colors'),
+        marketCache.getPreference<MarketType>('market'),
+        marketCache.getPreference<ChartViewMode>('viewMode'),
+      ]);
       if (!active) return;
+      if (savedSymbol && /^[A-Z0-9]{4,20}$/.test(savedSymbol)) {
+        setSymbol(savedSymbol);
+      }
       if (savedConfig) {
         setSessionConfig({ ...DEFAULT_SESSION_CONFIG, ...savedConfig });
         if (savedConfig.mode === 'weekly') {
@@ -134,6 +157,11 @@ export const App: React.FC = () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!prefsHydratedRef.current) return;
+    void marketCache.setPreference('symbol', symbol);
+  }, [symbol]);
 
   useEffect(() => {
     if (!prefsHydratedRef.current) return;
@@ -184,7 +212,31 @@ export const App: React.FC = () => {
     });
   }, [sessionConfig, operations, replayActive, replayCutoffMs]);
 
-  // Reset state & maintain live WebSocket strictly per selected market ('spot' vs 'perp')
+  const calibrateTickFromBars = useCallback((bars: KlineBar[], force: boolean) => {
+    if (bars.length === 0) return;
+    const latestPrice = bars[bars.length - 1].close;
+    if (!Number.isFinite(latestPrice) || latestPrice <= 0) return;
+
+    // Estimate recent 24h range from last ~1440 1m bars
+    const sliceStart = Math.max(0, bars.length - 1440);
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let i = sliceStart; i < bars.length; i++) {
+      if (bars[i].high > hi) hi = bars[i].high;
+      if (bars[i].low < lo) lo = bars[i].low;
+    }
+    const dayRange = hi > lo ? hi - lo : latestPrice * 0.035;
+    const currentTick = configRef.current.tickSize;
+    const estRows = dayRange / Math.max(1e-12, currentTick);
+
+    if (force || estRows < 6 || estRows > 180) {
+      const nextTick = computeAutoTickSize(latestPrice, dayRange);
+      configRef.current = { ...configRef.current, tickSize: nextTick };
+      setSessionConfig((prev) => ({ ...prev, tickSize: nextTick }));
+    }
+  }, []);
+
+  // Reset state & maintain live WebSocket per selected (market, symbol)
   useEffect(() => {
     const wsAbortCtrl = new AbortController();
     let liveTradePersistBuffer: AggTrade[] = [];
@@ -192,6 +244,7 @@ export const App: React.FC = () => {
     barsRef.current = [];
     tradesRef.current = [];
     setBars1m([]);
+    setProfiles([]);
     setOperations([]);
     setSelectedProfileId(null);
 
@@ -214,113 +267,118 @@ export const App: React.FC = () => {
       });
     };
 
-    const socket = new BinanceLiveSocket(market, {
-      onStatusChange: (status, attempt, errorMsg) => {
-        if (wsAbortCtrl.signal.aborted) return;
-        setConnection((prev) => ({
-          ...prev,
-          status,
-          reconnectAttempt: attempt,
-          errorMessage: errorMsg ?? prev.errorMessage,
-        }));
-      },
-      onBatch: ({ barUpdates, closedBars, trades, lastMessageTime }) => {
-        if (wsAbortCtrl.signal.aborted) return;
+    const socket = new BinanceLiveSocket(
+      market,
+      {
+        onStatusChange: (status, attempt, errorMsg) => {
+          if (wsAbortCtrl.signal.aborted) return;
+          setConnection((prev) => ({
+            ...prev,
+            status,
+            reconnectAttempt: attempt,
+            errorMessage: errorMsg ?? prev.errorMessage,
+          }));
+        },
+        onBatch: ({ barUpdates, closedBars, trades, lastMessageTime }) => {
+          if (wsAbortCtrl.signal.aborted) return;
 
-        if (barUpdates.length > 0) {
-          const nextBars = barsRef.current.slice();
-          for (const upd of barUpdates) {
-            const n = nextBars.length;
-            if (n > 0 && nextBars[n - 1].openTime === upd.openTime) {
-              nextBars[n - 1] = upd;
-            } else if (n === 0 || upd.openTime > nextBars[n - 1].openTime) {
-              nextBars.push(upd);
-            } else {
-              const idx = nextBars.findIndex((b) => b.openTime === upd.openTime);
-              if (idx >= 0) nextBars[idx] = upd;
+          if (barUpdates.length > 0) {
+            const nextBars = barsRef.current.slice();
+            for (const upd of barUpdates) {
+              const n = nextBars.length;
+              if (n > 0 && nextBars[n - 1].openTime === upd.openTime) {
+                nextBars[n - 1] = upd;
+              } else if (n === 0 || upd.openTime > nextBars[n - 1].openTime) {
+                nextBars.push(upd);
+              } else {
+                const idx = nextBars.findIndex((b) => b.openTime === upd.openTime);
+                if (idx >= 0) nextBars[idx] = upd;
+              }
+            }
+            barsRef.current = nextBars;
+            setBars1m(nextBars);
+          }
+
+          if (closedBars.length > 0) {
+            void marketCache.putKlines(market, closedBars, symbol);
+          }
+
+          if (trades.length > 0) {
+            tradesRef.current.push(...trades);
+            if (tradesRef.current.length > 750_000) {
+              tradesRef.current = tradesRef.current.slice(
+                tradesRef.current.length - 600_000
+              );
+            }
+            liveTradePersistBuffer.push(...trades);
+            if (liveTradePersistBuffer.length >= 250) {
+              const toSave = liveTradePersistBuffer;
+              liveTradePersistBuffer = [];
+              void marketCache.putTrades(market, toSave, symbol);
             }
           }
-          barsRef.current = nextBars;
-          setBars1m(nextBars);
-        }
 
-        if (closedBars.length > 0) {
-          void marketCache.putKlines(market, closedBars);
-        }
+          setConnection((prev) => ({
+            ...prev,
+            lastMessageTime,
+          }));
 
-        if (trades.length > 0) {
-          tradesRef.current.push(...trades);
-          if (tradesRef.current.length > 750_000) {
-            tradesRef.current = tradesRef.current.slice(
-              tradesRef.current.length - 600_000
-            );
+          if (cutoffRef.current === null) {
+            workerClientRef.current?.appendLive({
+              barUpdates,
+              newTrades: trades,
+              referenceNowMs: Date.now(),
+            });
           }
-          liveTradePersistBuffer.push(...trades);
-          if (liveTradePersistBuffer.length >= 250) {
-            const toSave = liveTradePersistBuffer;
-            liveTradePersistBuffer = [];
-            void marketCache.putTrades(market, toSave);
-          }
-        }
-
-        setConnection((prev) => ({
-          ...prev,
-          lastMessageTime,
-        }));
-
-        if (cutoffRef.current === null) {
-          workerClientRef.current?.appendLive({
-            barUpdates,
-            newTrades: trades,
-            referenceNowMs: Date.now(),
+        },
+        onReconnectedAfterGap: () => {
+          const lastKnownOpen =
+            barsRef.current.length > 0
+              ? barsRef.current[barsRef.current.length - 1].openTime - 60_000
+              : Date.now() - 15 * 60_000;
+          void loadHistoricalKlines({
+            market,
+            symbol,
+            startTimeMs: lastKnownOpen,
+            endTimeMs: Date.now(),
+            existingBars: barsRef.current,
+            signal: wsAbortCtrl.signal,
+            onProgress: (repairedBars, gaps) => {
+              if (wsAbortCtrl.signal.aborted || repairedBars.length === 0) return;
+              const mergedMap = new Map<number, KlineBar>();
+              for (const b of barsRef.current) mergedMap.set(b.openTime, b);
+              for (const b of repairedBars) mergedMap.set(b.openTime, b);
+              const sorted = Array.from(mergedMap.values()).sort(
+                (a, b) => a.openTime - b.openTime
+              );
+              barsRef.current = sorted;
+              setBars1m(sorted);
+              if (gaps > 0) {
+                setConnection((prev) => ({
+                  ...prev,
+                  missingGapsRepaired: prev.missingGapsRepaired + gaps,
+                }));
+              }
+              pushFullDatasetToWorker();
+            },
           });
-        }
+        },
       },
-      onReconnectedAfterGap: () => {
-        const lastKnownOpen =
-          barsRef.current.length > 0
-            ? barsRef.current[barsRef.current.length - 1].openTime - 60_000
-            : Date.now() - 15 * 60_000;
-        void loadHistoricalKlines({
-          market,
-          startTimeMs: lastKnownOpen,
-          endTimeMs: Date.now(),
-          existingBars: barsRef.current,
-          signal: wsAbortCtrl.signal,
-          onProgress: (repairedBars, gaps) => {
-            if (wsAbortCtrl.signal.aborted || repairedBars.length === 0) return;
-            const mergedMap = new Map<number, KlineBar>();
-            for (const b of barsRef.current) mergedMap.set(b.openTime, b);
-            for (const b of repairedBars) mergedMap.set(b.openTime, b);
-            const sorted = Array.from(mergedMap.values()).sort(
-              (a, b) => a.openTime - b.openTime
-            );
-            barsRef.current = sorted;
-            setBars1m(sorted);
-            if (gaps > 0) {
-              setConnection((prev) => ({
-                ...prev,
-                missingGapsRepaired: prev.missingGapsRepaired + gaps,
-              }));
-            }
-            pushFullDatasetToWorker();
-          },
-        });
-      },
-    });
+      symbol
+    );
 
     socket.start();
 
     return () => {
       wsAbortCtrl.abort();
       if (liveTradePersistBuffer.length > 0) {
-        void marketCache.putTrades(market, liveTradePersistBuffer);
+        void marketCache.putTrades(market, liveTradePersistBuffer, symbol);
       }
       socket.dispose();
     };
-  }, [market]);
+  }, [market, symbol]);
 
-  // Non-destructive historical backfill when market or historyDays increases
+  // Non-destructive historical backfill when market, symbol, or historyDays changes
   useEffect(() => {
     const abortCtrl = new AbortController();
     const endMs = Date.now();
@@ -342,6 +400,14 @@ export const App: React.FC = () => {
       );
       barsRef.current = sorted;
       setBars1m(sorted);
+
+      if (pendingAutoTickRef.current) {
+        pendingAutoTickRef.current = false;
+        calibrateTickFromBars(sorted, true);
+      } else {
+        calibrateTickFromBars(sorted, false);
+      }
+
       workerClientRef.current?.setDataset({
         bars: sorted,
         trades: tradesRef.current,
@@ -355,6 +421,7 @@ export const App: React.FC = () => {
       try {
         const { bars, gapsRepaired } = await loadHistoricalKlines({
           market,
+          symbol,
           startTimeMs: startMs,
           endTimeMs: Date.now(),
           existingBars: barsRef.current,
@@ -383,6 +450,7 @@ export const App: React.FC = () => {
 
         await backfillHistoricalAggTrades({
           market,
+          symbol,
           startTimeMs: startMs,
           endTimeMs: Date.now(),
           maxPages: market === 'spot' ? 40 : 18,
@@ -421,7 +489,7 @@ export const App: React.FC = () => {
     return () => {
       abortCtrl.abort();
     };
-  }, [market, historyDays]);
+  }, [market, symbol, historyDays, calibrateTickFromBars]);
 
   useEffect(() => {
     if (!replayActive || !replayPlaying) return;
@@ -460,6 +528,18 @@ export const App: React.FC = () => {
       ? visibleBars1m[visibleBars1m.length - 1].close
       : null;
 
+  // Update browser tab title with live ticker & price
+  useEffect(() => {
+    if (lastPrice !== null) {
+      document.title = `${baseAsset}/USDT $${formatInstrumentPrice(
+        lastPrice,
+        sessionConfig.tickSize
+      )} — AuctionLens TPO`;
+    } else {
+      document.title = `${baseAsset}/USDT — AuctionLens TPO Terminal`;
+    }
+  }, [baseAsset, lastPrice, sessionConfig.tickSize]);
+
   const latestSessionOpenPrice =
     profiles.length > 0 ? profiles[profiles.length - 1].openPrice : null;
 
@@ -478,6 +558,25 @@ export const App: React.FC = () => {
     }
     return profiles[profiles.length - 1];
   }, [profiles, selectedProfileId]);
+
+  const handleSelectInstrument = useCallback((inst: CryptoInstrument) => {
+    const curated = FEATURED_INSTRUMENTS.find((f) => f.symbol === inst.symbol);
+    const seedTick = inst.defaultTick || curated?.defaultTick || 0;
+
+    if (seedTick > 0) {
+      configRef.current = { ...configRef.current, tickSize: seedTick };
+      setSessionConfig((prev) => ({ ...prev, tickSize: seedTick }));
+      pendingAutoTickRef.current = false;
+    } else {
+      pendingAutoTickRef.current = true;
+    }
+
+    setSymbol(inst.symbol);
+    setReplayActive(false);
+    setReplayCutoffMs(null);
+    setResetViewSignal((s) => s + 1);
+    setStatusAnnouncement(`Switched symbol to ${inst.baseAsset}/USDT`);
+  }, []);
 
   const handleToggleReplay = useCallback(() => {
     setReplayActive((prev) => {
@@ -547,6 +646,8 @@ export const App: React.FC = () => {
       </p>
 
       <TopToolbar
+        symbol={symbol}
+        onOpenSymbolSearch={() => setSymbolSearchOpen(true)}
         market={market}
         onMarketChange={(m) => {
           setMarket(m);
@@ -554,7 +655,9 @@ export const App: React.FC = () => {
           setReplayCutoffMs(null);
           setResetViewSignal((s) => s + 1);
           setStatusAnnouncement(
-            `Switched to Binance BTC/USDT ${m === 'spot' ? 'Spot' : 'Perpetual Futures'}`
+            `Switched to Binance ${baseAsset}/USDT ${
+              m === 'spot' ? 'Spot' : 'Perpetual Futures'
+            }`
           );
         }}
         lastPrice={lastPrice}
@@ -569,6 +672,10 @@ export const App: React.FC = () => {
           if (patch.mode === 'weekly') {
             setHistoryDays((d) => Math.max(35, d));
           }
+        }}
+        onAutoFitTick={() => {
+          calibrateTickFromBars(barsRef.current, true);
+          setStatusAnnouncement('Auto-calibrated TPO price tick increment');
         }}
         unfoldLetters={display.unfoldLetters}
         onToggleUnfold={() =>
@@ -654,7 +761,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* Main Workspace: Full-Width Chart on Mobile + Docked Inspector on Desktop */}
+      {/* Main Workspace */}
       <main className="flex-1 flex min-h-0 overflow-hidden">
         <div className="flex-1 min-w-0 h-full relative">
           <TpoCanvasChart
@@ -683,6 +790,7 @@ export const App: React.FC = () => {
           <SessionStatsPanel
             profiles={profiles}
             selectedProfileId={selectedProfileId}
+            baseAsset={baseAsset}
             tickSize={sessionConfig.tickSize}
             valueAreaPct={sessionConfig.valueAreaPct}
             lastPrice={lastPrice}
@@ -708,16 +816,25 @@ export const App: React.FC = () => {
               {activeSummaryProfile.label}
             </span>
             <span className="text-amber-400 font-semibold shrink-0">
-              POC {activeSummaryProfile.pocPrice.toLocaleString('en-US')}
+              POC{' '}
+              {formatInstrumentPrice(
+                activeSummaryProfile.pocPrice,
+                sessionConfig.tickSize
+              )}
             </span>
             <span className="text-cyan-300 shrink-0">
               VAH{' '}
-              {(activeSummaryProfile.vahPrice + sessionConfig.tickSize).toLocaleString(
-                'en-US'
+              {formatInstrumentPrice(
+                activeSummaryProfile.vahPrice + sessionConfig.tickSize,
+                sessionConfig.tickSize
               )}
             </span>
             <span className="text-indigo-300 shrink-0">
-              VAL {activeSummaryProfile.valPrice.toLocaleString('en-US')}
+              VAL{' '}
+              {formatInstrumentPrice(
+                activeSummaryProfile.valPrice,
+                sessionConfig.tickSize
+              )}
             </span>
             <span
               className={`shrink-0 ${
@@ -740,7 +857,7 @@ export const App: React.FC = () => {
       <footer className="h-6 px-2 sm:px-3 bg-[#0c1017] border-t border-slate-800/90 flex items-center justify-between text-[10px] sm:text-[11px] font-mono-tabular text-slate-400 shrink-0 overflow-hidden gap-2">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 truncate">
           <span className="text-slate-300 font-semibold shrink-0">
-            {market === 'spot' ? 'SPOT' : 'PERP'} · BTC/USDT
+            {market === 'spot' ? 'SPOT' : 'PERP'} · {baseAsset}/USDT
           </span>
           <span className="shrink-0">
             WS:{' '}
@@ -793,6 +910,7 @@ export const App: React.FC = () => {
         <SessionStatsPanel
           profiles={profiles}
           selectedProfileId={selectedProfileId}
+          baseAsset={baseAsset}
           tickSize={sessionConfig.tickSize}
           valueAreaPct={sessionConfig.valueAreaPct}
           lastPrice={lastPrice}
@@ -811,17 +929,23 @@ export const App: React.FC = () => {
         />
       </MobileStatsDrawer>
 
+      {/* Searchable Multi-Crypto Pair Selector Dialog */}
+      <SymbolSearchDialog
+        open={symbolSearchOpen}
+        onClose={() => setSymbolSearchOpen(false)}
+        currentSymbol={symbol}
+        market={market}
+        onSelectInstrument={handleSelectInstrument}
+      />
+
       {/* Native Accessible Modal Settings Dialog */}
       <SettingsDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         sessionConfig={sessionConfig}
-        onSessionConfigChange={(patch) => {
-          setSessionConfig((prev) => ({ ...prev, ...patch }));
-          if (patch.mode === 'weekly') {
-            setHistoryDays((d) => Math.max(35, d));
-          }
-        }}
+        onSessionConfigChange={(patch) =>
+          setSessionConfig((prev) => ({ ...prev, ...patch }))
+        }
         display={display}
         onDisplayChange={(patch) =>
           setDisplay((prev) => ({ ...prev, ...patch }))

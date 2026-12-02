@@ -408,7 +408,7 @@ function applySeedOperations(
  * Computes a complete TpoProfile from a single SessionSeed.
  */
 function computeSingleProfile(seed: SessionSeed, config: SessionConfig): TpoProfile {
-  const tickSize = Math.max(0.01, config.tickSize);
+  const tickSize = Math.max(1e-9, config.tickSize);
 
   // Determine overall tick bounds across all bars and trades in this profile
   let minTick = Infinity;
@@ -452,7 +452,9 @@ function computeSingleProfile(seed: SessionSeed, config: SessionConfig): TpoProf
   // Cap extreme runaway row count if user enters tiny tickSize on huge range
   const rawRowCount = maxTick - minTick + 1;
   const effectiveTickSize =
-    rawRowCount > 4000 ? Math.ceil((highPrice - lowPrice) / 2000) : tickSize;
+    rawRowCount > 4000
+      ? Number(((highPrice - lowPrice) / 1500).toPrecision(6))
+      : tickSize;
 
   if (effectiveTickSize !== tickSize) {
     minTick = priceToTickIndex(lowPrice, effectiveTickSize);
@@ -906,7 +908,7 @@ function computeSingleProfile(seed: SessionSeed, config: SessionConfig): TpoProf
  * Resolves Naked (Virgin) POCs and Single Print fill timestamps across subsequent sessions.
  */
 function resolveCrossSessionLevels(profiles: TpoProfile[], tickSize: number): void {
-  const safeTick = Math.max(0.01, tickSize);
+  const safeTick = Math.max(1e-9, tickSize);
 
   for (let i = 0; i < profiles.length; i++) {
     const p = profiles[i];

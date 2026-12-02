@@ -207,13 +207,15 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
               </span>
               <input
                 type="number"
-                min={1}
-                max={2000}
-                step={1}
+                min={0.000000001}
+                max={10000}
+                step="any"
                 value={sessionConfig.tickSize}
                 onChange={(e) => {
-                  const val = Math.max(1, Number(e.target.value) || 50);
-                  onSessionConfigChange({ tickSize: val });
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val > 0) {
+                    onSessionConfigChange({ tickSize: val });
+                  }
                 }}
                 className="w-full bg-[#161d29] border border-slate-700 rounded px-2.5 py-1.5 font-mono-tabular text-slate-100"
               />

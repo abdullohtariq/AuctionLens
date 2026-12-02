@@ -107,10 +107,10 @@ export function formatSessionLabel(startTimeMs: number, config: SessionConfig): 
 }
 
 export function priceToTickIndex(price: number, tickSize: number): number {
-  return Math.floor((price + 1e-9) / tickSize);
+  return Math.floor(price / tickSize + 1e-7);
 }
 
 export function tickIndexToPrice(tickIndex: number, tickSize: number): number {
-  // Round to avoid IEEE 754 representation artifacts like 0.30000000000000004
-  return Math.round(tickIndex * tickSize * 1e6) / 1e6;
+  // Support everything from $500 BTC ticks down to 1e-8 meme-coin ticks without float drift
+  return Number((tickIndex * tickSize).toPrecision(12));
 }

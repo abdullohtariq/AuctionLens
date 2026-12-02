@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   Activity,
   BarChart3,
+  ChevronDown,
   Columns,
   GitMerge,
   History,
@@ -11,6 +12,12 @@ import {
   Scissors,
   SlidersHorizontal,
 } from 'lucide-react';
+import {
+  buildTickLadder,
+  formatInstrumentPrice,
+  formatTickLabel,
+  getBaseAssetFromSymbol,
+} from '../core/instruments';
 import type {
   CandleInterval,
   ChartViewMode,
@@ -22,6 +29,8 @@ import type {
 import type { InteractionTool } from './TpoCanvasChart';
 
 export interface TopToolbarProps {
+  symbol: string;
+  onOpenSymbolSearch: () => void;
   market: MarketType;
   onMarketChange: (m: MarketType) => void;
   lastPrice: number | null;
@@ -32,6 +41,7 @@ export interface TopToolbarProps {
   onCandleIntervalChange: (c: CandleInterval) => void;
   sessionConfig: SessionConfig;
   onSessionConfigChange: (patch: Partial<SessionConfig>) => void;
+  onAutoFitTick: () => void;
   unfoldLetters: boolean;
   onToggleUnfold: () => void;
   activeTool: InteractionTool;
@@ -53,7 +63,6 @@ export interface TopToolbarProps {
   connection: FeedConnectionState;
 }
 
-const TICK_OPTIONS = [5, 10, 25, 50, 100, 250, 500];
 const HISTORY_DAY_OPTIONS = [7, 14, 30, 60, 90];
 const BRACKET_OPTIONS = [
   { label: '5m', value: 5 },
@@ -65,6 +74,8 @@ const BRACKET_OPTIONS = [
 ];
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
+  symbol,
+  onOpenSymbolSearch,
   market,
   onMarketChange,
   lastPrice,
@@ -75,6 +86,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onCandleIntervalChange,
   sessionConfig,
   onSessionConfigChange,
+  onAutoFitTick,
   unfoldLetters,
   onToggleUnfold,
   activeTool,
@@ -98,6 +110,13 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const startSentinelRef = useRef<HTMLSpanElement | null>(null);
   const endSentinelRef = useRef<HTMLSpanElement | null>(null);
+
+  const baseAsset = getBaseAssetFromSymbol(symbol);
+
+  const tickOptions = useMemo(
+    () => buildTickLadder(lastPrice, sessionConfig.tickSize),
+    [lastPrice, sessionConfig.tickSize]
+  );
 
   // Roving tabindex fallback when native focusgroup is unsupported
   useEffect(() => {
@@ -200,32 +219,44 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         ? 'bg-amber-400 animate-pulse'
         : 'bg-rose-500';
 
+  const hasExactTickInLadder = tickOptions.some(
+    (t) => Math.abs(t - sessionConfig.tickSize) / Math.max(1e-12, t) < 1e-4
+  );
+
   return (
     <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between bg-[#0f141c] border-b border-slate-800/90 shrink-0">
-      {/* Row 1 on Mobile / Left Cluster on Desktop: Brand + Live Ticker + Mobile Quick Drawer/Settings */}
+      {/* Row 1 on Mobile / Left Cluster on Desktop: Brand + Symbol Picker + Live Ticker + Mobile Actions */}
       <div className="flex items-center justify-between gap-1.5 px-2 sm:px-2.5 py-1.5 border-b border-slate-800/70 lg:border-b-0 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <div className="flex items-center gap-1 shrink-0">
             <div className="w-5 h-5 sm:w-6 sm:h-6 rounded bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-400">
               <Activity className="w-3 h-3 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
             </div>
-            <span className="font-semibold text-[11px] sm:text-sm tracking-tight text-slate-100">
+            <span className="hidden sm:inline font-semibold text-sm tracking-tight text-slate-100">
               AuctionLens
             </span>
           </div>
+
+          {/* Clickable Crypto Pair Selector Button */}
+          <button
+            type="button"
+            onClick={onOpenSymbolSearch}
+            title="Switch cryptocurrency (BTC, ETH, SOL, XRP, DOGE, and 300+ USDT pairs)"
+            className="flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 font-mono-tabular font-bold text-[11px] sm:text-xs shrink-0 transition-colors"
+          >
+            <span>{baseAsset}/USDT</span>
+            <ChevronDown className="w-3 h-3 text-sky-400" aria-hidden="true" />
+          </button>
 
           {/* Live Price Readout */}
           <div className="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded bg-[#161d29] border border-slate-800 shrink-0">
             <span
               className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0 ${statusDotColor}`}
-              title={`Binance ${market.toUpperCase()} feed: ${connection.status}`}
+              title={`Binance ${market.toUpperCase()} ${symbol} feed: ${connection.status}`}
             />
             <span className="font-mono-tabular font-semibold text-[11px] sm:text-xs text-slate-100 whitespace-nowrap">
               {lastPrice !== null
-                ? `$${lastPrice.toLocaleString('en-US', {
-                    minimumFractionDigits: 1,
-                    maximumFractionDigits: 1,
-                  })}`
+                ? `$${formatInstrumentPrice(lastPrice, sessionConfig.tickSize)}`
                 : 'Loading…'}
             </span>
             {priceChangePct !== null && (
@@ -292,7 +323,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-pressed={market === 'spot'}
             onClick={() => onMarketChange('spot')}
             className="px-2 py-1 text-xs font-medium rounded text-slate-300 transition-colors"
-            title="Binance BTC/USDT Spot Data Feed"
+            title={`Binance ${baseAsset}/USDT Spot Data Feed`}
           >
             Spot
           </button>
@@ -301,7 +332,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-pressed={market === 'perp'}
             onClick={() => onMarketChange('perp')}
             className="px-2 py-1 text-xs font-medium rounded text-slate-300 transition-colors"
-            title="Binance BTC/USDT USD-M Perpetual Futures Feed"
+            title={`Binance ${baseAsset}/USDT USD-M Perpetual Futures Feed`}
           >
             Perp
           </button>
@@ -373,7 +404,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           ))}
         </div>
 
-        {/* Bracket Duration & Price Increment */}
+        {/* Bracket Duration & Dynamic Asset Tick Increment */}
         <div
           role="group"
           aria-label="Bracket and tick parameters"
@@ -399,12 +430,20 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-label="Price increment per TPO tick"
             title="Price increment per TPO row (USD)"
             value={
-              TICK_OPTIONS.includes(sessionConfig.tickSize)
-                ? sessionConfig.tickSize
-                : 'custom'
+              hasExactTickInLadder
+                ? String(
+                    tickOptions.find(
+                      (t) =>
+                        Math.abs(t - sessionConfig.tickSize) / Math.max(1e-12, t) <
+                        1e-4
+                    ) ?? sessionConfig.tickSize
+                  )
+                : String(sessionConfig.tickSize)
             }
             onChange={(e) => {
-              if (e.target.value === 'custom') {
+              if (e.target.value === 'auto') {
+                onAutoFitTick();
+              } else if (e.target.value === 'custom') {
                 onOpenSettings();
               } else {
                 onSessionConfigChange({ tickSize: Number(e.target.value) });
@@ -412,14 +451,18 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             }}
             className="bg-[#161d29] text-xs font-mono-tabular text-slate-200 border border-slate-800 rounded px-1.5 py-1"
           >
-            {TICK_OPTIONS.map((t) => (
-              <option key={t} value={t}>
-                ${t} Tick
+            {!hasExactTickInLadder && (
+              <option value={String(sessionConfig.tickSize)}>
+                {formatTickLabel(sessionConfig.tickSize)} Tick
+              </option>
+            )}
+            {tickOptions.map((t) => (
+              <option key={t} value={String(t)}>
+                {formatTickLabel(t)} Tick
               </option>
             ))}
-            {!TICK_OPTIONS.includes(sessionConfig.tickSize) && (
-              <option value="custom">${sessionConfig.tickSize} Tick</option>
-            )}
+            <option value="auto">Auto Tick</option>
+            <option value="custom">Custom…</option>
           </select>
         </div>
 
@@ -491,7 +534,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           className="h-5 border-l border-slate-800 mx-0.5 shrink-0"
         />
 
-        {/* Replay, History Pagination, Reset View, Desktop Inspector & Settings */}
+        {/* Replay, History Depth, Reset View, Desktop Inspector & Settings */}
         <div role="group" aria-label="Replay and workspace actions" className="flex items-center gap-1 shrink-0">
           <button
             type="button"

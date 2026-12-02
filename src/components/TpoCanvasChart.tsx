@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { aggregateKlineBars } from '../core/candleAggregator';
+import { formatInstrumentPrice } from '../core/instruments';
 import { priceToTickIndex } from '../core/sessionUtils';
 import { getPeriodColor } from '../core/themes';
 import type {
@@ -79,11 +80,7 @@ function intervalToMinutes(interval: CandleInterval): number {
 }
 
 function formatPrice(price: number, tickSize: number): string {
-  const decimals = tickSize < 1 ? 2 : tickSize < 5 ? 1 : 0;
-  return price.toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
+  return formatInstrumentPrice(price, tickSize);
 }
 
 function formatUtcTime(ms: number): string {
@@ -128,7 +125,8 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
   } | null>(null);
 
   const isCompactMobile = size.width < 640;
-  const priceAxisWidth = isCompactMobile ? 62 : 82;
+  const extraAxisW = tickSize < 0.0001 ? 22 : tickSize < 0.01 ? 10 : 0;
+  const priceAxisWidth = (isCompactMobile ? 62 : 82) + extraAxisW;
   const timeAxisHeight = isCompactMobile ? 24 : 28;
 
   const hoverRef = useRef<HoveredInspection | null>(null);
@@ -343,11 +341,15 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         maxP = latest.highPrice + tickSize;
       } else if (bars1m.length > 0) {
         const latest = bars1m[bars1m.length - 1];
-        minP = latest.low - 200;
-        maxP = latest.high + 200;
+        const padRange = Math.max(tickSize * 10, latest.close * 0.01);
+        minP = latest.low - padRange;
+        maxP = latest.high + padRange;
+      } else if (lastPrice !== null && lastPrice > 0) {
+        minP = lastPrice * 0.98;
+        maxP = lastPrice * 1.02;
       } else {
-        minP = 85_000;
-        maxP = 90_000;
+        minP = 95;
+        maxP = 105;
       }
     }
 
@@ -368,6 +370,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     profileLayouts,
     profiles,
     bars1m,
+    lastPrice,
     tickSize,
   ]);
 
@@ -409,10 +412,11 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
 
     const priceSpan = effectivePriceRange.max - effectivePriceRange.min;
     const rawStep = priceSpan / Math.max(4, Math.floor(plotHeight / (isCompactMobile ? 48 : 56)));
-    const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1, rawStep))));
+    const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1e-10, rawStep))));
     const norm = rawStep / mag;
-    const niceStep =
-      (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+    const niceStep = Number(
+      ((norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag).toPrecision(8)
+    );
     const firstGridPrice = Math.ceil(effectivePriceRange.min / niceStep) * niceStep;
 
     if (display.showGrid) {
@@ -1585,7 +1589,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       <canvas
         ref={overlayCanvasRef}
         style={{ width: size.width, height: size.height, touchAction: 'none' }}
-        aria-label="Bitcoin TPO and Volume Profile interactive chart canvas"
+        aria-label="Crypto TPO and Volume Profile interactive chart canvas"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUpOrCancel}

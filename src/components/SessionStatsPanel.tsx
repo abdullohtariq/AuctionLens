@@ -6,11 +6,13 @@ import {
   Scissors,
   Target,
 } from 'lucide-react';
+import { formatInstrumentPrice } from '../core/instruments';
 import type { TpoProfile } from '../core/types';
 
 export interface SessionStatsPanelProps {
   profiles: TpoProfile[];
   selectedProfileId: string | null;
+  baseAsset: string;
   tickSize: number;
   valueAreaPct: number;
   lastPrice: number | null;
@@ -21,16 +23,13 @@ export interface SessionStatsPanelProps {
 }
 
 function fmtPrice(p: number, tickSize: number): string {
-  const dec = tickSize < 1 ? 2 : tickSize < 5 ? 1 : 0;
-  return `$${p.toLocaleString('en-US', {
-    minimumFractionDigits: dec,
-    maximumFractionDigits: dec,
-  })}`;
+  return `$${formatInstrumentPrice(p, tickSize)}`;
 }
 
 export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
   profiles,
   selectedProfileId,
+  baseAsset,
   tickSize,
   valueAreaPct,
   lastPrice,
@@ -49,7 +48,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
   if (profiles.length === 0) {
     return (
       <aside className={`${wrapperClass} p-4 justify-center items-center text-center text-slate-400`}>
-        Loading BTC/USDT market profiles…
+        Loading {baseAsset}/USDT market profiles…
       </aside>
     );
   }
@@ -80,6 +79,8 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
     1,
     Math.min(Math.max(1, profile.brackets.length - 1), splitIdxInput)
   );
+
+  const ibRangeVal = Math.max(0, profile.ibHigh - profile.ibLow + tickSize);
 
   const InnerContent = (
     <>
@@ -216,7 +217,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
             Initial Balance (IB)
           </span>
           <span className="text-[10px] font-mono-tabular text-purple-300">
-            Range: ${(profile.ibHigh - profile.ibLow + tickSize).toLocaleString('en-US')}
+            Range: {fmtPrice(ibRangeVal, tickSize)}
           </span>
         </div>
 
@@ -234,7 +235,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
           label="Ext Up"
           value={
             profile.rangeExtensionUp > 0
-              ? `+$${profile.rangeExtensionUp.toFixed(0)} (${profile.ibExtUpLetter ?? ''})`
+              ? `+${fmtPrice(profile.rangeExtensionUp, tickSize)} (${profile.ibExtUpLetter ?? ''})`
               : 'None'
           }
           valueClass={profile.rangeExtensionUp > 0 ? 'text-emerald-400' : 'text-slate-500'}
@@ -243,7 +244,7 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
           label="Ext Down"
           value={
             profile.rangeExtensionDown > 0
-              ? `-$${profile.rangeExtensionDown.toFixed(0)} (${profile.ibExtDownLetter ?? ''})`
+              ? `-${fmtPrice(profile.rangeExtensionDown, tickSize)} (${profile.ibExtDownLetter ?? ''})`
               : 'None'
           }
           valueClass={profile.rangeExtensionDown > 0 ? 'text-rose-400' : 'text-slate-500'}
@@ -272,9 +273,9 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
           <span className="text-slate-400">Total Volume</span>
           <span className="text-slate-100 font-medium">
             {profile.totalVolume.toLocaleString('en-US', {
-              maximumFractionDigits: 2,
+              maximumFractionDigits: profile.totalVolume >= 1000 ? 0 : 2,
             })}{' '}
-            BTC
+            {baseAsset}
           </span>
         </div>
 
@@ -286,7 +287,10 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
             }`}
           >
             {profile.cumulativeDelta >= 0 ? '+' : ''}
-            {profile.cumulativeDelta.toFixed(2)} BTC
+            {profile.cumulativeDelta.toLocaleString('en-US', {
+              maximumFractionDigits: Math.abs(profile.cumulativeDelta) >= 1000 ? 0 : 2,
+            })}{' '}
+            {baseAsset}
           </span>
         </div>
 
@@ -411,7 +415,10 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
         ) : (
           <div className="space-y-1">
             {nakedPocs.slice(0, 8).map((np) => {
-              const dist = lastPrice !== null ? np.pocPrice - lastPrice : null;
+              const distPct =
+                lastPrice && lastPrice > 0
+                  ? ((np.pocPrice - lastPrice) / lastPrice) * 100
+                  : null;
               return (
                 <button
                   key={np.id}
@@ -419,20 +426,20 @@ export const SessionStatsPanel: React.FC<SessionStatsPanelProps> = ({
                   onClick={() => onSelectProfile(np.id)}
                   className="w-full flex items-center justify-between px-2 py-1.5 rounded bg-[#161d29] hover:bg-slate-800 border border-slate-800 text-left font-mono-tabular text-[11px]"
                 >
-                  <span className="text-slate-300 truncate max-w-[95px]">
+                  <span className="text-slate-300 truncate max-w-[90px]">
                     {np.label}
                   </span>
                   <span className="text-rose-300 font-semibold">
                     {fmtPrice(np.pocPrice, tickSize)}
                   </span>
-                  {dist !== null && (
+                  {distPct !== null && (
                     <span
                       className={`text-[10px] ${
-                        dist >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        distPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
                       }`}
                     >
-                      {dist >= 0 ? '+' : ''}
-                      {Math.round(dist)}
+                      {distPct >= 0 ? '+' : ''}
+                      {distPct.toFixed(1)}%
                     </span>
                   )}
                 </button>

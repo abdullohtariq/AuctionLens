@@ -1,3 +1,4 @@
+import { priceToTickIndex, tickIndexToPrice } from './sessionUtils';
 import type { AggTrade, KlineBar, TpoProfile } from './types';
 
 /**
@@ -134,12 +135,12 @@ export function buildFootprintBarsFromTrades(
     for (const tr of barTrades) {
       if (tr.price > high) high = tr.price;
       if (tr.price < low) low = tr.price;
-      const tickIndex = Math.floor((tr.price + 1e-9) / tickSize);
+      const tickIndex = priceToTickIndex(tr.price, tickSize);
       let cell = levels.get(tickIndex);
       if (!cell) {
         cell = {
           tickIndex,
-          price: tickIndex * tickSize,
+          price: tickIndexToPrice(tickIndex, tickSize),
           bidVolume: 0,
           askVolume: 0,
           delta: 0,

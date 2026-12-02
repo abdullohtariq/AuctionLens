@@ -1,25 +1,29 @@
 import type { AggTrade, KlineBar, MarketType } from '../core/types';
 
 const DB_NAME = 'AuctionLensDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_KLINES = 'klines';
 const STORE_TRADE_CHUNKS = 'tradeChunks';
 const STORE_PREFS = 'preferences';
 
-const TRADE_CHUNK_MS = 10 * 60_000; // 10-minute chunks for high-throughput IndexedDB I/O
+const TRADE_CHUNK_MS = 10 * 60_000;
 
 interface StoredKlineRecord {
-  market: MarketType;
+  streamKey: string; // `${market}:${symbol}`
   openTime: number;
   bar: KlineBar;
 }
 
 interface StoredTradeChunkRecord {
-  market: MarketType;
+  streamKey: string; // `${market}:${symbol}`
   chunkStart: number;
   updatedAt: number;
   trades: AggTrade[];
+}
+
+function makeStreamKey(market: MarketType, symbol: string): string {
+  return `${market}:${symbol.toUpperCase()}`;
 }
 
 export class AuctionLensCache {
@@ -36,14 +40,19 @@ export class AuctionLensCache {
 
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_KLINES)) {
-          db.createObjectStore(STORE_KLINES, { keyPath: ['market', 'openTime'] });
+        // Recreate klines & tradeChunks stores on v2 upgrade to partition cleanly by market:symbol
+        if (db.objectStoreNames.contains(STORE_KLINES)) {
+          db.deleteObjectStore(STORE_KLINES);
         }
-        if (!db.objectStoreNames.contains(STORE_TRADE_CHUNKS)) {
-          db.createObjectStore(STORE_TRADE_CHUNKS, {
-            keyPath: ['market', 'chunkStart'],
-          });
+        db.createObjectStore(STORE_KLINES, { keyPath: ['streamKey', 'openTime'] });
+
+        if (db.objectStoreNames.contains(STORE_TRADE_CHUNKS)) {
+          db.deleteObjectStore(STORE_TRADE_CHUNKS);
         }
+        db.createObjectStore(STORE_TRADE_CHUNKS, {
+          keyPath: ['streamKey', 'chunkStart'],
+        });
+
         if (!db.objectStoreNames.contains(STORE_PREFS)) {
           db.createObjectStore(STORE_PREFS, { keyPath: 'key' });
         }
@@ -62,16 +71,18 @@ export class AuctionLensCache {
   async getKlines(
     market: MarketType,
     startTimeMs: number,
-    endTimeMs: number
+    endTimeMs: number,
+    symbol = 'BTCUSDT'
   ): Promise<KlineBar[]> {
     try {
       const db = await this.openDb();
+      const streamKey = makeStreamKey(market, symbol);
       return await new Promise<KlineBar[]>((resolve, reject) => {
         const tx = db.transaction(STORE_KLINES, 'readonly');
         const store = tx.objectStore(STORE_KLINES);
         const range = IDBKeyRange.bound(
-          [market, startTimeMs],
-          [market, endTimeMs]
+          [streamKey, startTimeMs],
+          [streamKey, endTimeMs]
         );
         const req = store.getAll(range);
         req.onsuccess = () => {
@@ -86,16 +97,21 @@ export class AuctionLensCache {
     }
   }
 
-  async putKlines(market: MarketType, bars: KlineBar[]): Promise<void> {
+  async putKlines(
+    market: MarketType,
+    bars: KlineBar[],
+    symbol = 'BTCUSDT'
+  ): Promise<void> {
     if (bars.length === 0) return;
     try {
       const db = await this.openDb();
+      const streamKey = makeStreamKey(market, symbol);
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_KLINES, 'readwrite');
         const store = tx.objectStore(STORE_KLINES);
         for (const bar of bars) {
           const rec: StoredKlineRecord = {
-            market,
+            streamKey,
             openTime: bar.openTime,
             bar,
           };
@@ -112,10 +128,12 @@ export class AuctionLensCache {
   async getTrades(
     market: MarketType,
     startTimeMs: number,
-    endTimeMs: number
+    endTimeMs: number,
+    symbol = 'BTCUSDT'
   ): Promise<AggTrade[]> {
     try {
       const db = await this.openDb();
+      const streamKey = makeStreamKey(market, symbol);
       const firstChunk = Math.floor(startTimeMs / TRADE_CHUNK_MS) * TRADE_CHUNK_MS;
       const lastChunk = Math.floor(endTimeMs / TRADE_CHUNK_MS) * TRADE_CHUNK_MS;
 
@@ -123,8 +141,8 @@ export class AuctionLensCache {
         const tx = db.transaction(STORE_TRADE_CHUNKS, 'readonly');
         const store = tx.objectStore(STORE_TRADE_CHUNKS);
         const range = IDBKeyRange.bound(
-          [market, firstChunk],
-          [market, lastChunk]
+          [streamKey, firstChunk],
+          [streamKey, lastChunk]
         );
         const req = store.getAll(range);
         req.onsuccess = () => {
@@ -147,10 +165,15 @@ export class AuctionLensCache {
     }
   }
 
-  async putTrades(market: MarketType, trades: AggTrade[]): Promise<void> {
+  async putTrades(
+    market: MarketType,
+    trades: AggTrade[],
+    symbol = 'BTCUSDT'
+  ): Promise<void> {
     if (trades.length === 0) return;
     try {
       const db = await this.openDb();
+      const streamKey = makeStreamKey(market, symbol);
       const grouped = new Map<number, AggTrade[]>();
       for (const tr of trades) {
         const chunkStart = Math.floor(tr.time / TRADE_CHUNK_MS) * TRADE_CHUNK_MS;
@@ -168,7 +191,7 @@ export class AuctionLensCache {
         const now = Date.now();
 
         for (const [chunkStart, incoming] of grouped.entries()) {
-          const getReq = store.get([market, chunkStart]);
+          const getReq = store.get([streamKey, chunkStart]);
           getReq.onsuccess = () => {
             const existing = getReq.result as StoredTradeChunkRecord | undefined;
             let merged: AggTrade[];
@@ -176,12 +199,14 @@ export class AuctionLensCache {
               const seen = new Map<number, AggTrade>();
               for (const t of existing.trades) seen.set(t.id, t);
               for (const t of incoming) seen.set(t.id, t);
-              merged = Array.from(seen.values()).sort((a, b) => a.time - b.time || a.id - b.id);
+              merged = Array.from(seen.values()).sort(
+                (a, b) => a.time - b.time || a.id - b.id
+              );
             } else {
               merged = incoming.slice().sort((a, b) => a.time - b.time || a.id - b.id);
             }
             const rec: StoredTradeChunkRecord = {
-              market,
+              streamKey,
               chunkStart,
               updatedAt: now,
               trades: merged,
@@ -226,19 +251,13 @@ export class AuctionLensCache {
     }
   }
 
-  async clearMarketCache(market?: MarketType): Promise<void> {
+  async clearMarketCache(): Promise<void> {
     try {
       const db = await this.openDb();
       await new Promise<void>((resolve) => {
         const tx = db.transaction([STORE_KLINES, STORE_TRADE_CHUNKS], 'readwrite');
-        if (!market) {
-          tx.objectStore(STORE_KLINES).clear();
-          tx.objectStore(STORE_TRADE_CHUNKS).clear();
-        } else {
-          const kRange = IDBKeyRange.bound([market, 0], [market, Number.MAX_SAFE_INTEGER]);
-          tx.objectStore(STORE_KLINES).delete(kRange);
-          tx.objectStore(STORE_TRADE_CHUNKS).delete(kRange);
-        }
+        tx.objectStore(STORE_KLINES).clear();
+        tx.objectStore(STORE_TRADE_CHUNKS).clear();
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       });

@@ -1,3 +1,7 @@
+import {
+  FEATURED_INSTRUMENTS,
+  type CryptoInstrument,
+} from '../core/instruments';
 import type { AggTrade, KlineBar, MarketType } from '../core/types';
 import { marketCache } from './indexedDbCache';
 
@@ -130,6 +134,103 @@ async function fetchWithFailover<T>(
   throw lastError ?? new Error('Failed to fetch from Binance API endpoints');
 }
 
+const symbolCatalogCache: Partial<Record<MarketType, CryptoInstrument[]>> = {};
+
+interface RawExchangeSymbol {
+  symbol: string;
+  status: string;
+  baseAsset: string;
+  quoteAsset: string;
+  contractType?: string;
+}
+
+/**
+ * Dynamically discovers all active USDT trading pairs on Binance Spot or USD-M Perpetuals,
+ * merging with curated metadata for top cryptocurrencies.
+ */
+export async function fetchExchangeUsdtSymbols(
+  market: MarketType
+): Promise<CryptoInstrument[]> {
+  if (symbolCatalogCache[market]) {
+    return symbolCatalogCache[market]!;
+  }
+
+  const cacheKey = `exchangeSymbols:${market}`;
+  const cached = await marketCache.getPreference<{
+    updatedAt: number;
+    items: CryptoInstrument[];
+  }>(cacheKey);
+  if (cached && Date.now() - cached.updatedAt < 12 * 3600_000 && cached.items.length > 0) {
+    symbolCatalogCache[market] = cached.items;
+    return cached.items;
+  }
+
+  try {
+    const data = await fetchWithFailover<{ symbols?: RawExchangeSymbol[] }>(
+      market,
+      '/exchangeInfo',
+      10
+    );
+    const featuredBySym = new Map<string, CryptoInstrument>();
+    for (const f of FEATURED_INSTRUMENTS) {
+      featuredBySym.set(f.symbol, f);
+    }
+
+    const discovered: CryptoInstrument[] = [];
+    const seen = new Set<string>();
+
+    // Keep featured instruments in priority order first if supported on this market
+    const rawList = data.symbols ?? [];
+    const activeSet = new Set<string>();
+    for (const s of rawList) {
+      const isTrading = s.status === 'TRADING';
+      const isUsdt = s.quoteAsset === 'USDT';
+      const isPerpOk = !s.contractType || s.contractType === 'PERPETUAL';
+      if (isTrading && isUsdt && isPerpOk) {
+        activeSet.add(s.symbol);
+      }
+    }
+
+    for (const feat of FEATURED_INSTRUMENTS) {
+      if (activeSet.size === 0 || activeSet.has(feat.symbol)) {
+        discovered.push(feat);
+        seen.add(feat.symbol);
+      }
+    }
+
+    for (const s of rawList) {
+      if (!activeSet.has(s.symbol) || seen.has(s.symbol)) continue;
+      // Exclude leveraged UP/DOWN tokens
+      if (s.baseAsset.endsWith('UP') || s.baseAsset.endsWith('DOWN')) continue;
+      const existing = featuredBySym.get(s.symbol);
+      discovered.push(
+        existing ?? {
+          symbol: s.symbol,
+          baseAsset: s.baseAsset,
+          quoteAsset: s.quoteAsset,
+          name: s.baseAsset,
+          category: 'All',
+          defaultTick: 0, // Auto-computed from live price on selection
+        }
+      );
+      seen.add(s.symbol);
+    }
+
+    if (discovered.length > 0) {
+      symbolCatalogCache[market] = discovered;
+      void marketCache.setPreference(cacheKey, {
+        updatedAt: Date.now(),
+        items: discovered,
+      });
+      return discovered;
+    }
+  } catch {
+    // Fallback to featured list if offline or restricted
+  }
+
+  return FEATURED_INSTRUMENTS;
+}
+
 type RawBinanceKline = [
   number,
   string,
@@ -181,9 +282,6 @@ function parseRawAggTrade(raw: RawBinanceAggTrade): AggTrade {
   };
 }
 
-/**
- * Finds missing 1-minute intervals inside [startTimeMs, endTimeMs] given sorted cached bars.
- */
 export function findMissingKlineRanges(
   cachedBars: KlineBar[],
   startTimeMs: number,
@@ -216,7 +314,6 @@ export function findMissingKlineRanges(
     missing.push({ start: cursor, end: alignedEnd });
   }
 
-  // Coalesce nearby gaps within 15 minutes into single REST calls
   const coalesced: Array<{ start: number; end: number }> = [];
   for (const gap of missing) {
     const prev = coalesced[coalesced.length - 1];
@@ -230,12 +327,9 @@ export function findMissingKlineRanges(
   return coalesced;
 }
 
-/**
- * Loads historical 1m klines for [startTimeMs, endTimeMs], combining IndexedDB cache
- * with parallelized newest-first Binance REST pagination and automatic gap repair.
- */
 export async function loadHistoricalKlines(params: {
   market: MarketType;
+  symbol?: string;
   startTimeMs: number;
   endTimeMs: number;
   existingBars?: KlineBar[];
@@ -245,6 +339,7 @@ export async function loadHistoricalKlines(params: {
 }): Promise<{ bars: KlineBar[]; gapsRepaired: number }> {
   const {
     market,
+    symbol = 'BTCUSDT',
     startTimeMs,
     endTimeMs,
     existingBars = [],
@@ -253,7 +348,8 @@ export async function loadHistoricalKlines(params: {
     onWeightUpdate,
   } = params;
 
-  const cached = await marketCache.getKlines(market, startTimeMs, endTimeMs);
+  const sym = symbol.toUpperCase();
+  const cached = await marketCache.getKlines(market, startTimeMs, endTimeMs, sym);
   const byOpenTime = new Map<number, KlineBar>();
   for (const b of existingBars) {
     if (b.openTime >= startTimeMs && b.openTime <= endTimeMs + MS_PER_MINUTE) {
@@ -280,12 +376,10 @@ export async function loadHistoricalKlines(params: {
     return { bars: initialCombined, gapsRepaired: 0 };
   }
 
-  // Use 1000-bar windows universally (supported across all Binance Spot & Perp mirrors)
   const pageLimit = 1000;
   const chunkSpanMs = pageLimit * MS_PER_MINUTE;
   let gapsRepaired = 0;
 
-  // Slice all missing gaps into deterministic [chunkStart, chunkEnd] windows
   const windows: Array<{ start: number; end: number }> = [];
   for (const gap of gaps) {
     if (gap.start > startTimeMs && initialCombined.length > 0) {
@@ -302,7 +396,6 @@ export async function loadHistoricalKlines(params: {
     }
   }
 
-  // Order newest -> oldest so today's and recent days' profiles render first
   windows.sort((a, b) => b.start - a.start);
 
   const concurrency = market === 'spot' ? 4 : 3;
@@ -313,7 +406,7 @@ export async function loadHistoricalKlines(params: {
     const batch = windows.slice(i, i + concurrency);
     const batchResults = await Promise.all(
       batch.map(async (win) => {
-        const path = `/klines?symbol=BTCUSDT&interval=1m&startTime=${win.start}&endTime=${win.end}&limit=${pageLimit}`;
+        const path = `/klines?symbol=${encodeURIComponent(sym)}&interval=1m&startTime=${win.start}&endTime=${win.end}&limit=${pageLimit}`;
         const rawRows = await fetchWithFailover<RawBinanceKline[]>(
           market,
           path,
@@ -334,7 +427,7 @@ export async function loadHistoricalKlines(params: {
     }
 
     if (newlyParsed.length > 0) {
-      await marketCache.putKlines(market, newlyParsed);
+      await marketCache.putKlines(market, newlyParsed, sym);
       const mergedSorted = Array.from(byOpenTime.values()).sort(
         (a, b) => a.openTime - b.openTime
       );
@@ -348,12 +441,9 @@ export async function loadHistoricalKlines(params: {
   return { bars: finalBars, gapsRepaired };
 }
 
-/**
- * Backfills actual trade data (aggTrades) from Binance REST + IndexedDB cache
- * for accurate trade-based Volume Profile and Delta calculation.
- */
 export async function backfillHistoricalAggTrades(params: {
   market: MarketType;
+  symbol?: string;
   startTimeMs: number;
   endTimeMs: number;
   maxPages?: number;
@@ -363,6 +453,7 @@ export async function backfillHistoricalAggTrades(params: {
 }): Promise<AggTrade[]> {
   const {
     market,
+    symbol = 'BTCUSDT',
     startTimeMs,
     endTimeMs,
     maxPages = 35,
@@ -371,7 +462,8 @@ export async function backfillHistoricalAggTrades(params: {
     onWeightUpdate,
   } = params;
 
-  const cached = await marketCache.getTrades(market, startTimeMs, endTimeMs);
+  const sym = symbol.toUpperCase();
+  const cached = await marketCache.getTrades(market, startTimeMs, endTimeMs, sym);
   const tradeMap = new Map<number, AggTrade>();
   for (const t of cached) tradeMap.set(t.id, t);
 
@@ -402,7 +494,7 @@ export async function backfillHistoricalAggTrades(params: {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
     const windowEnd = Math.min(endTimeMs, cursor + 55 * MS_PER_MINUTE);
-    const path = `/aggTrades?symbol=BTCUSDT&startTime=${cursor}&endTime=${windowEnd}&limit=1000`;
+    const path = `/aggTrades?symbol=${encodeURIComponent(sym)}&startTime=${cursor}&endTime=${windowEnd}&limit=1000`;
     const weight = market === 'spot' ? 2 : 20;
 
     const rawTrades = await fetchWithFailover<RawBinanceAggTrade[]>(
@@ -419,7 +511,7 @@ export async function backfillHistoricalAggTrades(params: {
       cursor = windowEnd + 1;
     } else {
       const parsed = rawTrades.map(parseRawAggTrade);
-      await marketCache.putTrades(market, parsed);
+      await marketCache.putTrades(market, parsed, sym);
       for (const tr of parsed) {
         tradeMap.set(tr.id, tr);
       }
