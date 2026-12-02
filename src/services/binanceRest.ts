@@ -22,7 +22,7 @@ function sleep(ms: number): Promise<void> {
 export class RateLimiter {
   private usedWeight = 0;
   private windowStart = Date.now();
-  private readonly maxSafeWeightPerMin = 900; // Conservative ceiling below Binance 1200/2400 limits
+  private readonly maxSafeWeightPerMin = 950;
 
   get currentWeight(): number {
     if (Date.now() - this.windowStart >= 60_000) {
@@ -104,7 +104,6 @@ async function fetchWithFailover<T>(
       }
 
       if (res.status === 451 || res.status === 403) {
-        // Endpoint restricted in user's region; rotate to next mirror immediately
         lastError = new Error(
           market === 'perp'
             ? 'Binance Futures API returned HTTP 451/403 in your region (Spot feed uses global data-api.binance.vision mirror).'
@@ -132,18 +131,18 @@ async function fetchWithFailover<T>(
 }
 
 type RawBinanceKline = [
-  number, // 0: Open time
-  string, // 1: Open
-  string, // 2: High
-  string, // 3: Low
-  string, // 4: Close
-  string, // 5: Volume
-  number, // 6: Close time
-  string, // 7: Quote asset volume
-  number, // 8: Number of trades
-  string, // 9: Taker buy base asset volume
-  string, // 10: Taker buy quote asset volume
-  string  // 11: Ignore
+  number,
+  string,
+  string,
+  string,
+  string,
+  string,
+  number,
+  string,
+  number,
+  string,
+  string,
+  string
 ];
 
 function parseRawKline(raw: RawBinanceKline): KlineBar {
@@ -163,13 +162,13 @@ function parseRawKline(raw: RawBinanceKline): KlineBar {
 }
 
 interface RawBinanceAggTrade {
-  a: number; // Aggregate tradeId
-  p: string; // Price
-  q: string; // Quantity
-  f: number; // First tradeId
-  l: number; // Last tradeId
-  T: number; // Timestamp
-  m: boolean; // Was the buyer the maker?
+  a: number;
+  p: string;
+  q: string;
+  f: number;
+  l: number;
+  T: number;
+  m: boolean;
 }
 
 function parseRawAggTrade(raw: RawBinanceAggTrade): AggTrade {
@@ -217,7 +216,7 @@ export function findMissingKlineRanges(
     missing.push({ start: cursor, end: alignedEnd });
   }
 
-  // Coalesce tiny nearby gaps within 15 minutes into single REST calls to save request weight
+  // Coalesce nearby gaps within 15 minutes into single REST calls
   const coalesced: Array<{ start: number; end: number }> = [];
   for (const gap of missing) {
     const prev = coalesced[coalesced.length - 1];
@@ -233,84 +232,113 @@ export function findMissingKlineRanges(
 
 /**
  * Loads historical 1m klines for [startTimeMs, endTimeMs], combining IndexedDB cache
- * with paginated Binance REST requests and automatic missing-data gap repair.
+ * with parallelized newest-first Binance REST pagination and automatic gap repair.
  */
 export async function loadHistoricalKlines(params: {
   market: MarketType;
   startTimeMs: number;
   endTimeMs: number;
+  existingBars?: KlineBar[];
   signal?: AbortSignal;
   onProgress?: (bars: KlineBar[], gapsRepaired: number) => void;
   onWeightUpdate?: (weight: number) => void;
 }): Promise<{ bars: KlineBar[]; gapsRepaired: number }> {
-  const { market, startTimeMs, endTimeMs, signal, onProgress, onWeightUpdate } = params;
+  const {
+    market,
+    startTimeMs,
+    endTimeMs,
+    existingBars = [],
+    signal,
+    onProgress,
+    onWeightUpdate,
+  } = params;
 
   const cached = await marketCache.getKlines(market, startTimeMs, endTimeMs);
-  if (cached.length > 0) {
-    onProgress?.(cached, 0);
+  const byOpenTime = new Map<number, KlineBar>();
+  for (const b of existingBars) {
+    if (b.openTime >= startTimeMs && b.openTime <= endTimeMs + MS_PER_MINUTE) {
+      byOpenTime.set(b.openTime, b);
+    }
+  }
+  for (const b of cached) {
+    byOpenTime.set(b.openTime, b);
   }
 
-  // Always refresh the latest 2 minutes since an open candle may have updated
+  const initialCombined = Array.from(byOpenTime.values()).sort(
+    (a, b) => a.openTime - b.openTime
+  );
+
+  if (initialCombined.length > 0) {
+    onProgress?.(initialCombined, 0);
+  }
+
   const safeEnd = Math.floor(endTimeMs / MS_PER_MINUTE) * MS_PER_MINUTE;
-  const trimmedCache = cached.filter((b) => b.openTime < safeEnd - MS_PER_MINUTE);
+  const trimmedCache = initialCombined.filter((b) => b.openTime < safeEnd - MS_PER_MINUTE);
   const gaps = findMissingKlineRanges(trimmedCache, startTimeMs, safeEnd);
 
   if (gaps.length === 0) {
-    return { bars: cached, gapsRepaired: 0 };
+    return { bars: initialCombined, gapsRepaired: 0 };
   }
 
-  const byOpenTime = new Map<number, KlineBar>();
-  for (const b of cached) byOpenTime.set(b.openTime, b);
-
-  const pageLimit = market === 'spot' ? 1000 : 1500;
+  // Use 1000-bar windows universally (supported across all Binance Spot & Perp mirrors)
+  const pageLimit = 1000;
+  const chunkSpanMs = pageLimit * MS_PER_MINUTE;
   let gapsRepaired = 0;
 
+  // Slice all missing gaps into deterministic [chunkStart, chunkEnd] windows
+  const windows: Array<{ start: number; end: number }> = [];
   for (const gap of gaps) {
-    let cursor = gap.start;
-    if (gap.start > startTimeMs && cached.length > 0) {
+    if (gap.start > startTimeMs && initialCombined.length > 0) {
       gapsRepaired++;
     }
-
+    let cursor = gap.start;
     while (cursor <= gap.end) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-
       const queryEnd = Math.min(
         gap.end + MS_PER_MINUTE - 1,
-        cursor + pageLimit * MS_PER_MINUTE - 1
+        cursor + chunkSpanMs - 1
       );
-      const path = `/klines?symbol=BTCUSDT&interval=1m&startTime=${cursor}&endTime=${queryEnd}&limit=${pageLimit}`;
-      const rawRows = await fetchWithFailover<RawBinanceKline[]>(
-        market,
-        path,
-        2,
-        signal,
-        onWeightUpdate
-      );
+      windows.push({ start: cursor, end: queryEnd });
+      cursor = queryEnd + 1;
+    }
+  }
 
-      if (rawRows.length === 0) {
-        // Exchange maintenance gap — advance cursor past queried window
-        cursor = queryEnd + 1;
-        continue;
-      }
+  // Order newest -> oldest so today's and recent days' profiles render first
+  windows.sort((a, b) => b.start - a.start);
 
-      const parsed = rawRows.map(parseRawKline);
-      await marketCache.putKlines(market, parsed);
+  const concurrency = market === 'spot' ? 4 : 3;
 
-      for (const p of parsed) {
+  for (let i = 0; i < windows.length; i += concurrency) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    const batch = windows.slice(i, i + concurrency);
+    const batchResults = await Promise.all(
+      batch.map(async (win) => {
+        const path = `/klines?symbol=BTCUSDT&interval=1m&startTime=${win.start}&endTime=${win.end}&limit=${pageLimit}`;
+        const rawRows = await fetchWithFailover<RawBinanceKline[]>(
+          market,
+          path,
+          market === 'spot' ? 2 : 5,
+          signal,
+          onWeightUpdate
+        );
+        return rawRows.map(parseRawKline);
+      })
+    );
+
+    const newlyParsed: KlineBar[] = [];
+    for (const rows of batchResults) {
+      for (const p of rows) {
+        newlyParsed.push(p);
         byOpenTime.set(p.openTime, p);
       }
+    }
 
-      const lastFetchedOpen = parsed[parsed.length - 1].openTime;
-      cursor = Math.max(cursor + MS_PER_MINUTE, lastFetchedOpen + MS_PER_MINUTE);
-
+    if (newlyParsed.length > 0) {
+      await marketCache.putKlines(market, newlyParsed);
       const mergedSorted = Array.from(byOpenTime.values()).sort(
         (a, b) => a.openTime - b.openTime
       );
       onProgress?.(mergedSorted, gapsRepaired);
-
-      if (rawRows.length < pageLimit && cursor > queryEnd) {
-        break;
-      }
     }
   }
 
@@ -323,8 +351,6 @@ export async function loadHistoricalKlines(params: {
 /**
  * Backfills actual trade data (aggTrades) from Binance REST + IndexedDB cache
  * for accurate trade-based Volume Profile and Delta calculation.
- * Works backwards from most recent window to oldest so the active/latest session
- * upgrades to exact trade volume immediately.
  */
 export async function backfillHistoricalAggTrades(params: {
   market: MarketType;
@@ -353,8 +379,6 @@ export async function backfillHistoricalAggTrades(params: {
     onChunk?.(cached, 15);
   }
 
-  // Determine uncovered tail/recent window to backfill with real aggTrades
-  // Focus REST trade pagination on recent active window up to maxPages * 1000 aggTrades
   const targetStart = Math.max(startTimeMs, endTimeMs - 12 * 3600_000);
   let fetchCursorStart = targetStart;
 
@@ -377,7 +401,6 @@ export async function backfillHistoricalAggTrades(params: {
   while (cursor < endTimeMs && pagesFetched < maxPages) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-    // Binance Spot/Futures aggTrades accepts max ~1h window when both startTime and endTime are set
     const windowEnd = Math.min(endTimeMs, cursor + 55 * MS_PER_MINUTE);
     const path = `/aggTrades?symbol=BTCUSDT&startTime=${cursor}&endTime=${windowEnd}&limit=1000`;
     const weight = market === 'spot' ? 2 : 20;

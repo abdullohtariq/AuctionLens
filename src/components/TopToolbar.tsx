@@ -42,6 +42,7 @@ export interface TopToolbarProps {
   replayActive: boolean;
   onToggleReplay: () => void;
   onLoadMoreHistory: () => void;
+  onSetHistoryDays: (days: number) => void;
   historyDaysLoaded: number;
   onResetView: () => void;
   onOpenSettings: () => void;
@@ -53,6 +54,7 @@ export interface TopToolbarProps {
 }
 
 const TICK_OPTIONS = [5, 10, 25, 50, 100, 250, 500];
+const HISTORY_DAY_OPTIONS = [7, 14, 30, 60, 90];
 const BRACKET_OPTIONS = [
   { label: '5m', value: 5 },
   { label: '15m', value: 15 },
@@ -83,6 +85,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   replayActive,
   onToggleReplay,
   onLoadMoreHistory,
+  onSetHistoryDays,
   historyDaysLoaded,
   onResetView,
   onOpenSettings,
@@ -501,17 +504,34 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <span>Replay</span>
           </button>
 
+          <select
+            aria-label="Historical lookback days"
+            title="Number of historical days loaded"
+            value={historyDaysLoaded}
+            onChange={(e) => onSetHistoryDays(Number(e.target.value))}
+            className="bg-[#161d29] text-xs font-mono-tabular text-slate-200 border border-slate-800 rounded px-1.5 py-1"
+          >
+            {HISTORY_DAY_OPTIONS.map((d) => (
+              <option key={d} value={d}>
+                {d}D Hist
+              </option>
+            ))}
+            {!HISTORY_DAY_OPTIONS.includes(historyDaysLoaded) && (
+              <option value={historyDaysLoaded}>{historyDaysLoaded}D Hist</option>
+            )}
+          </select>
+
           <button
             type="button"
             aria-disabled={connection.historicalLoading}
             onClick={() => {
               if (!connection.historicalLoading) onLoadMoreHistory();
             }}
-            title={`Load earlier historical days (currently ${historyDaysLoaded}d loaded)`}
+            title={`Load 7 earlier historical days (currently ${historyDaysLoaded}d loaded)`}
             className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <History className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="font-mono-tabular">+3d</span>
+            <span className="font-mono-tabular">+7d</span>
           </button>
 
           <button

@@ -56,7 +56,7 @@ export const App: React.FC = () => {
     THEME_PRESETS[0].colors
   );
 
-  const [historyDays, setHistoryDays] = useState<number>(5);
+  const [historyDays, setHistoryDays] = useState<number>(14);
   const [bars1m, setBars1m] = useState<KlineBar[]>([]);
   const [profiles, setProfiles] = useState<TpoProfile[]>([]);
   const [operations, setOperations] = useState<ProfileOperation[]>([]);
@@ -116,7 +116,12 @@ export const App: React.FC = () => {
           marketCache.getPreference<ChartViewMode>('viewMode'),
         ]);
       if (!active) return;
-      if (savedConfig) setSessionConfig({ ...DEFAULT_SESSION_CONFIG, ...savedConfig });
+      if (savedConfig) {
+        setSessionConfig({ ...DEFAULT_SESSION_CONFIG, ...savedConfig });
+        if (savedConfig.mode === 'weekly') {
+          setHistoryDays((d) => Math.max(35, d));
+        }
+      }
       if (savedDisplay) setDisplay({ ...DEFAULT_DISPLAY_SETTINGS, ...savedDisplay });
       if (savedColors) setColors({ ...THEME_PRESETS[0].colors, ...savedColors });
       if (savedMarket === 'spot' || savedMarket === 'perp') setMarket(savedMarket);
@@ -179,8 +184,9 @@ export const App: React.FC = () => {
     });
   }, [sessionConfig, operations, replayActive, replayCutoffMs]);
 
+  // Reset state & maintain live WebSocket strictly per selected market ('spot' vs 'perp')
   useEffect(() => {
-    const abortCtrl = new AbortController();
+    const wsAbortCtrl = new AbortController();
     let liveTradePersistBuffer: AggTrade[] = [];
 
     barsRef.current = [];
@@ -198,9 +204,6 @@ export const App: React.FC = () => {
       errorMessage: null,
     }));
 
-    const endMs = Date.now();
-    const startMs = endMs - historyDays * MS_PER_DAY;
-
     const pushFullDatasetToWorker = () => {
       workerClientRef.current?.setDataset({
         bars: barsRef.current,
@@ -211,73 +214,9 @@ export const App: React.FC = () => {
       });
     };
 
-    (async () => {
-      try {
-        const { bars, gapsRepaired } = await loadHistoricalKlines({
-          market,
-          startTimeMs: startMs,
-          endTimeMs: Date.now(),
-          signal: abortCtrl.signal,
-          onProgress: (partialBars, gaps) => {
-            if (abortCtrl.signal.aborted) return;
-            barsRef.current = partialBars;
-            setBars1m(partialBars);
-            setConnection((prev) => ({
-              ...prev,
-              missingGapsRepaired: gaps,
-              rateLimitWeightUsed: binanceRateLimiter.currentWeight,
-            }));
-            pushFullDatasetToWorker();
-          },
-          onWeightUpdate: (weight) => {
-            setConnection((prev) => ({ ...prev, rateLimitWeightUsed: weight }));
-          },
-        });
-
-        if (abortCtrl.signal.aborted) return;
-        barsRef.current = bars;
-        setBars1m(bars);
-        setConnection((prev) => ({
-          ...prev,
-          historicalLoading: false,
-          missingGapsRepaired: gapsRepaired,
-        }));
-        pushFullDatasetToWorker();
-
-        await backfillHistoricalAggTrades({
-          market,
-          startTimeMs: startMs,
-          endTimeMs: Date.now(),
-          maxPages: market === 'spot' ? 40 : 18,
-          signal: abortCtrl.signal,
-          onChunk: (trades, pct) => {
-            if (abortCtrl.signal.aborted) return;
-            tradesRef.current = trades;
-            setConnection((prev) => ({
-              ...prev,
-              tradeBackfillProgress: pct,
-              rateLimitWeightUsed: binanceRateLimiter.currentWeight,
-            }));
-            pushFullDatasetToWorker();
-          },
-          onWeightUpdate: (weight) => {
-            setConnection((prev) => ({ ...prev, rateLimitWeightUsed: weight }));
-          },
-        });
-      } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
-        setConnection((prev) => ({
-          ...prev,
-          historicalLoading: false,
-          status: 'error',
-          errorMessage: err instanceof Error ? err.message : String(err),
-        }));
-      }
-    })();
-
     const socket = new BinanceLiveSocket(market, {
       onStatusChange: (status, attempt, errorMsg) => {
-        if (abortCtrl.signal.aborted) return;
+        if (wsAbortCtrl.signal.aborted) return;
         setConnection((prev) => ({
           ...prev,
           status,
@@ -286,7 +225,7 @@ export const App: React.FC = () => {
         }));
       },
       onBatch: ({ barUpdates, closedBars, trades, lastMessageTime }) => {
-        if (abortCtrl.signal.aborted) return;
+        if (wsAbortCtrl.signal.aborted) return;
 
         if (barUpdates.length > 0) {
           const nextBars = barsRef.current.slice();
@@ -346,9 +285,10 @@ export const App: React.FC = () => {
           market,
           startTimeMs: lastKnownOpen,
           endTimeMs: Date.now(),
-          signal: abortCtrl.signal,
+          existingBars: barsRef.current,
+          signal: wsAbortCtrl.signal,
           onProgress: (repairedBars, gaps) => {
-            if (abortCtrl.signal.aborted || repairedBars.length === 0) return;
+            if (wsAbortCtrl.signal.aborted || repairedBars.length === 0) return;
             const mergedMap = new Map<number, KlineBar>();
             for (const b of barsRef.current) mergedMap.set(b.openTime, b);
             for (const b of repairedBars) mergedMap.set(b.openTime, b);
@@ -372,11 +312,114 @@ export const App: React.FC = () => {
     socket.start();
 
     return () => {
-      abortCtrl.abort();
+      wsAbortCtrl.abort();
       if (liveTradePersistBuffer.length > 0) {
         void marketCache.putTrades(market, liveTradePersistBuffer);
       }
       socket.dispose();
+    };
+  }, [market]);
+
+  // Non-destructive historical backfill when market or historyDays increases
+  useEffect(() => {
+    const abortCtrl = new AbortController();
+    const endMs = Date.now();
+    const startMs = endMs - historyDays * MS_PER_DAY;
+
+    setConnection((prev) => ({
+      ...prev,
+      historicalLoading: true,
+      errorMessage: null,
+    }));
+
+    const mergeAndPushBars = (incomingBars: KlineBar[]) => {
+      if (incomingBars.length === 0) return;
+      const mergedMap = new Map<number, KlineBar>();
+      for (const b of barsRef.current) mergedMap.set(b.openTime, b);
+      for (const b of incomingBars) mergedMap.set(b.openTime, b);
+      const sorted = Array.from(mergedMap.values()).sort(
+        (a, b) => a.openTime - b.openTime
+      );
+      barsRef.current = sorted;
+      setBars1m(sorted);
+      workerClientRef.current?.setDataset({
+        bars: sorted,
+        trades: tradesRef.current,
+        config: configRef.current,
+        operations: opsRef.current,
+        replayCutoffMs: cutoffRef.current,
+      });
+    };
+
+    (async () => {
+      try {
+        const { bars, gapsRepaired } = await loadHistoricalKlines({
+          market,
+          startTimeMs: startMs,
+          endTimeMs: Date.now(),
+          existingBars: barsRef.current,
+          signal: abortCtrl.signal,
+          onProgress: (partialBars, gaps) => {
+            if (abortCtrl.signal.aborted) return;
+            mergeAndPushBars(partialBars);
+            setConnection((prev) => ({
+              ...prev,
+              missingGapsRepaired: gaps,
+              rateLimitWeightUsed: binanceRateLimiter.currentWeight,
+            }));
+          },
+          onWeightUpdate: (weight) => {
+            setConnection((prev) => ({ ...prev, rateLimitWeightUsed: weight }));
+          },
+        });
+
+        if (abortCtrl.signal.aborted) return;
+        mergeAndPushBars(bars);
+        setConnection((prev) => ({
+          ...prev,
+          historicalLoading: false,
+          missingGapsRepaired: gapsRepaired,
+        }));
+
+        await backfillHistoricalAggTrades({
+          market,
+          startTimeMs: startMs,
+          endTimeMs: Date.now(),
+          maxPages: market === 'spot' ? 40 : 18,
+          signal: abortCtrl.signal,
+          onChunk: (trades, pct) => {
+            if (abortCtrl.signal.aborted) return;
+            tradesRef.current = trades;
+            setConnection((prev) => ({
+              ...prev,
+              tradeBackfillProgress: pct,
+              rateLimitWeightUsed: binanceRateLimiter.currentWeight,
+            }));
+            workerClientRef.current?.setDataset({
+              bars: barsRef.current,
+              trades,
+              config: configRef.current,
+              operations: opsRef.current,
+              replayCutoffMs: cutoffRef.current,
+            });
+          },
+          onWeightUpdate: (weight) => {
+            setConnection((prev) => ({ ...prev, rateLimitWeightUsed: weight }));
+          },
+        });
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        setConnection((prev) => ({
+          ...prev,
+          historicalLoading: false,
+          status: 'error',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        }));
+      }
+    })();
+
+    return () => {
+      abortCtrl.abort();
     };
   }, [market, historyDays]);
 
@@ -521,9 +564,12 @@ export const App: React.FC = () => {
         candleInterval={candleInterval}
         onCandleIntervalChange={setCandleInterval}
         sessionConfig={sessionConfig}
-        onSessionConfigChange={(patch) =>
-          setSessionConfig((prev) => ({ ...prev, ...patch }))
-        }
+        onSessionConfigChange={(patch) => {
+          setSessionConfig((prev) => ({ ...prev, ...patch }));
+          if (patch.mode === 'weekly') {
+            setHistoryDays((d) => Math.max(35, d));
+          }
+        }}
         unfoldLetters={display.unfoldLetters}
         onToggleUnfold={() =>
           setDisplay((prev) => ({ ...prev, unfoldLetters: !prev.unfoldLetters }))
@@ -542,8 +588,12 @@ export const App: React.FC = () => {
         replayActive={replayActive}
         onToggleReplay={handleToggleReplay}
         onLoadMoreHistory={() => {
-          setHistoryDays((d) => Math.min(30, d + 3));
-          setStatusAnnouncement('Loading 3 additional historical days');
+          setHistoryDays((d) => Math.min(120, d + 7));
+          setStatusAnnouncement('Loading 7 additional historical days');
+        }}
+        onSetHistoryDays={(days) => {
+          setHistoryDays(Math.max(3, Math.min(120, days)));
+          setStatusAnnouncement(`Loading ${days} days of historical data`);
         }}
         historyDaysLoaded={historyDays}
         onResetView={() => {
@@ -621,6 +671,10 @@ export const App: React.FC = () => {
             onSelectProfile={setSelectedProfileId}
             onSplitProfile={handleSplitProfile}
             onMergeProfiles={handleMergeProfiles}
+            onReachLeftEdge={() => {
+              setHistoryDays((d) => (d < 120 ? Math.min(120, d + 7) : d));
+            }}
+            historicalLoading={connection.historicalLoading}
             resetViewSignal={resetViewSignal}
           />
         </div>
@@ -762,9 +816,12 @@ export const App: React.FC = () => {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         sessionConfig={sessionConfig}
-        onSessionConfigChange={(patch) =>
-          setSessionConfig((prev) => ({ ...prev, ...patch }))
-        }
+        onSessionConfigChange={(patch) => {
+          setSessionConfig((prev) => ({ ...prev, ...patch }));
+          if (patch.mode === 'weekly') {
+            setHistoryDays((d) => Math.max(35, d));
+          }
+        }}
         display={display}
         onDisplayChange={(patch) =>
           setDisplay((prev) => ({ ...prev, ...patch }))

@@ -56,10 +56,13 @@ export interface TpoCanvasChartProps {
   onSelectProfile: (profileId: string) => void;
   onSplitProfile: (profileId: string, splitBracketIndex: number) => void;
   onMergeProfiles: (firstId: string, secondId: string) => void;
+  onReachLeftEdge?: () => void;
+  historicalLoading?: boolean;
   resetViewSignal: number;
 }
 
-const MIN_ZOOM_X = 0.25;
+const DEFAULT_ZOOM_X = 0.76;
+const MIN_ZOOM_X = 0.15;
 const MAX_ZOOM_X = 4.5;
 
 function intervalToMinutes(interval: CandleInterval): number {
@@ -106,14 +109,17 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
   onSelectProfile,
   onSplitProfile,
   onMergeProfiles,
+  onReachLeftEdge,
+  historicalLoading = false,
   resetViewSignal,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastAutoLoadAtRef = useRef<number>(0);
 
   const [size, setSize] = useState({ width: 960, height: 640 });
-  const [zoomX, setZoomX] = useState(1.0);
+  const [zoomX, setZoomX] = useState(DEFAULT_ZOOM_X);
   const [panX, setPanX] = useState(0);
   const [autoScaleY, setAutoScaleY] = useState(true);
   const [manualPriceRange, setManualPriceRange] = useState<{
@@ -155,7 +161,7 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
 
   useEffect(() => {
     setPanX(0);
-    setZoomX(1.0);
+    setZoomX(DEFAULT_ZOOM_X);
     setAutoScaleY(true);
     setManualPriceRange(null);
   }, [resetViewSignal]);
@@ -271,6 +277,37 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
   const candleBarSpacing = Math.max(3, Math.round((isCompactMobile ? 7 : 9) * zoomX));
   const candleRightOffset =
     plotWidth - (display.showVolumeProfile ? (isCompactMobile ? 64 : 105) : 18) + panX;
+
+  // Automatically load older history when user pans or zooms near the left edge
+  useEffect(() => {
+    if (!onReachLeftEdge || historicalLoading) return;
+    if (panX <= 60 && zoomX >= DEFAULT_ZOOM_X) return;
+
+    let leftMostX = -Infinity;
+    if (viewMode === 'candles') {
+      if (aggregatedCandles.length > 0) {
+        leftMostX =
+          candleRightOffset - (aggregatedCandles.length - 1) * candleBarSpacing;
+      }
+    } else if (profileLayouts.length > 0) {
+      leftMostX = profileLayouts[0].xStart;
+    }
+
+    if (leftMostX > -260 && Date.now() - lastAutoLoadAtRef.current > 1800) {
+      lastAutoLoadAtRef.current = Date.now();
+      onReachLeftEdge();
+    }
+  }, [
+    panX,
+    zoomX,
+    viewMode,
+    profileLayouts,
+    aggregatedCandles.length,
+    candleRightOffset,
+    candleBarSpacing,
+    historicalLoading,
+    onReachLeftEdge,
+  ]);
 
   const effectivePriceRange = useMemo(() => {
     if (!autoScaleY && manualPriceRange && manualPriceRange.max > manualPriceRange.min) {
@@ -1558,6 +1595,12 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         onWheel={handleWheel}
         className={`absolute inset-0 block ${cursorClass}`}
       />
+
+      {historicalLoading && (
+        <div className="absolute left-2 bottom-7 px-2 py-0.5 rounded bg-slate-900/90 border border-sky-500/35 text-[10px] font-mono-tabular text-sky-300 pointer-events-none">
+          Loading history…
+        </div>
+      )}
 
       <button
         type="button"
