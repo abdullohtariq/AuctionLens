@@ -67,12 +67,12 @@ function upperBoundBars(bars: KlineBar[], cutoffMs: number): KlineBar[] {
   return bars.slice(0, lo);
 }
 
-function upperBoundTrades(trades: AggTrade[], cutoffMs: number): AggTrade[] {
+function upperBoundTrades(trades: AggTrade[], maxTimestampMs: number): AggTrade[] {
   let lo = 0;
   let hi = trades.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (trades[mid].time <= cutoffMs + 59_999) lo = mid + 1;
+    if (trades[mid].time <= maxTimestampMs) lo = mid + 1;
     else hi = mid;
   }
   return trades.slice(0, lo);
@@ -86,9 +86,16 @@ function runComputation(requestId: number, referenceNowMs?: number): void {
       ? upperBoundBars(stateBars, stateReplayCutoffMs)
       : stateBars;
 
-  const activeTrades =
+  const tradeCutoffEnd =
     stateReplayCutoffMs !== null
-      ? upperBoundTrades(stateTrades, stateReplayCutoffMs)
+      ? activeBars.length > 0
+        ? activeBars[activeBars.length - 1].closeTime
+        : stateReplayCutoffMs + 59_999
+      : null;
+
+  const activeTrades =
+    tradeCutoffEnd !== null
+      ? upperBoundTrades(stateTrades, tradeCutoffEnd)
       : stateTrades;
 
   const effectiveNow =

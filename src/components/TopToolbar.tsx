@@ -63,7 +63,7 @@ export interface TopToolbarProps {
   connection: FeedConnectionState;
 }
 
-const HISTORY_DAY_OPTIONS = [7, 14, 30, 60, 90];
+const HISTORY_DAY_OPTIONS = [14, 30, 90, 180, 365];
 const BRACKET_OPTIONS = [
   { label: '5m', value: 5 },
   { label: '15m', value: 15 },
@@ -556,7 +556,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           >
             {HISTORY_DAY_OPTIONS.map((d) => (
               <option key={d} value={d}>
-                {d}D Hist
+                {d === 365 ? '1Y (365D)' : `${d}D Hist`}
               </option>
             ))}
             {!HISTORY_DAY_OPTIONS.includes(historyDaysLoaded) && (
@@ -570,11 +570,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={() => {
               if (!connection.historicalLoading) onLoadMoreHistory();
             }}
-            title={`Load 7 earlier historical days (currently ${historyDaysLoaded}d loaded)`}
+            title={`Load 30 earlier historical days (currently ${historyDaysLoaded}d loaded)`}
             className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <History className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="font-mono-tabular">+7d</span>
+            <span className="font-mono-tabular">+30d</span>
           </button>
 
           <button

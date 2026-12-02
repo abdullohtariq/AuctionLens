@@ -8,6 +8,10 @@ import { SymbolSearchDialog } from './components/SymbolSearchDialog';
 import { TopToolbar } from './components/TopToolbar';
 import { InteractionTool, TpoCanvasChart } from './components/TpoCanvasChart';
 import {
+  intervalToMinutes,
+  selectOptimalKlineInterval,
+} from './core/candleAggregator';
+import {
   computeAutoTickSize,
   FEATURED_INSTRUMENTS,
   formatInstrumentPrice,
@@ -38,6 +42,7 @@ import { marketCache } from './services/indexedDbCache';
 import { TpoWorkerClient } from './workers/tpoWorkerClient';
 
 const MS_PER_DAY = 86_400_000;
+const MAX_HISTORY_DAYS = 1825; // Up to 5 years of history
 
 const DEFAULT_SESSION_CONFIG: SessionConfig = {
   mode: 'daily',
@@ -65,8 +70,8 @@ export const App: React.FC = () => {
     THEME_PRESETS[0].colors
   );
 
-  const [historyDays, setHistoryDays] = useState<number>(14);
-  const [bars1m, setBars1m] = useState<KlineBar[]>([]);
+  const [historyDays, setHistoryDays] = useState<number>(30);
+  const [bars, setBars] = useState<KlineBar[]>([]);
   const [profiles, setProfiles] = useState<TpoProfile[]>([]);
   const [operations, setOperations] = useState<ProfileOperation[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
@@ -117,6 +122,34 @@ export const App: React.FC = () => {
 
   const baseAsset = useMemo(() => getBaseAssetFromSymbol(symbol), [symbol]);
 
+  // Select optimal Binance kline interval ('30m' | '15m' | '5m' | '1m')
+  const fetchInterval = useMemo(
+    () =>
+      selectOptimalKlineInterval({
+        viewMode,
+        candleInterval,
+        sessionConfig: {
+          mode: sessionConfig.mode,
+          openHourUTC: sessionConfig.openHourUTC,
+          openMinuteUTC: sessionConfig.openMinuteUTC,
+          customDurationMinutes: sessionConfig.customDurationMinutes,
+          bracketMinutes: sessionConfig.bracketMinutes,
+          ibBrackets: 2,
+          valueAreaPct: 70,
+          tickSize: 1,
+        },
+      }),
+    [
+      viewMode,
+      candleInterval,
+      sessionConfig.mode,
+      sessionConfig.openHourUTC,
+      sessionConfig.openMinuteUTC,
+      sessionConfig.customDurationMinutes,
+      sessionConfig.bracketMinutes,
+    ]
+  );
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -142,7 +175,7 @@ export const App: React.FC = () => {
       if (savedConfig) {
         setSessionConfig({ ...DEFAULT_SESSION_CONFIG, ...savedConfig });
         if (savedConfig.mode === 'weekly') {
-          setHistoryDays((d) => Math.max(35, d));
+          setHistoryDays((d) => Math.max(120, d));
         }
       }
       if (savedDisplay) setDisplay({ ...DEFAULT_DISPLAY_SETTINGS, ...savedDisplay });
@@ -212,18 +245,18 @@ export const App: React.FC = () => {
     });
   }, [sessionConfig, operations, replayActive, replayCutoffMs]);
 
-  const calibrateTickFromBars = useCallback((bars: KlineBar[], force: boolean) => {
-    if (bars.length === 0) return;
-    const latestPrice = bars[bars.length - 1].close;
+  const calibrateTickFromBars = useCallback((loadedBars: KlineBar[], force: boolean) => {
+    if (loadedBars.length === 0) return;
+    const latestPrice = loadedBars[loadedBars.length - 1].close;
     if (!Number.isFinite(latestPrice) || latestPrice <= 0) return;
 
-    // Estimate recent 24h range from last ~1440 1m bars
-    const sliceStart = Math.max(0, bars.length - 1440);
+    const cutoff24h = loadedBars[loadedBars.length - 1].openTime - MS_PER_DAY;
     let hi = -Infinity;
     let lo = Infinity;
-    for (let i = sliceStart; i < bars.length; i++) {
-      if (bars[i].high > hi) hi = bars[i].high;
-      if (bars[i].low < lo) lo = bars[i].low;
+    for (let i = loadedBars.length - 1; i >= 0; i--) {
+      if (loadedBars[i].openTime < cutoff24h) break;
+      if (loadedBars[i].high > hi) hi = loadedBars[i].high;
+      if (loadedBars[i].low < lo) lo = loadedBars[i].low;
     }
     const dayRange = hi > lo ? hi - lo : latestPrice * 0.035;
     const currentTick = configRef.current.tickSize;
@@ -236,24 +269,26 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Reset state & maintain live WebSocket per selected (market, symbol)
+  // Reset operations when switching symbol or market
+  useEffect(() => {
+    tradesRef.current = [];
+    setProfiles([]);
+    setOperations([]);
+    setSelectedProfileId(null);
+  }, [market, symbol]);
+
+  // Reset bar array & connect live WebSocket per (market, symbol, fetchInterval)
   useEffect(() => {
     const wsAbortCtrl = new AbortController();
     let liveTradePersistBuffer: AggTrade[] = [];
 
     barsRef.current = [];
-    tradesRef.current = [];
-    setBars1m([]);
-    setProfiles([]);
-    setOperations([]);
-    setSelectedProfileId(null);
+    setBars([]);
 
     setConnection((prev) => ({
       ...prev,
       market,
       status: 'connecting',
-      historicalLoading: true,
-      tradeBackfillProgress: 0,
       errorMessage: null,
     }));
 
@@ -296,11 +331,11 @@ export const App: React.FC = () => {
               }
             }
             barsRef.current = nextBars;
-            setBars1m(nextBars);
+            setBars(nextBars);
           }
 
           if (closedBars.length > 0) {
-            void marketCache.putKlines(market, closedBars, symbol);
+            void marketCache.putKlines(market, closedBars, symbol, fetchInterval);
           }
 
           if (trades.length > 0) {
@@ -332,13 +367,15 @@ export const App: React.FC = () => {
           }
         },
         onReconnectedAfterGap: () => {
+          const stepMs = intervalToMinutes(fetchInterval) * 60_000;
           const lastKnownOpen =
             barsRef.current.length > 0
-              ? barsRef.current[barsRef.current.length - 1].openTime - 60_000
-              : Date.now() - 15 * 60_000;
+              ? barsRef.current[barsRef.current.length - 1].openTime - stepMs
+              : Date.now() - 15 * stepMs;
           void loadHistoricalKlines({
             market,
             symbol,
+            interval: fetchInterval,
             startTimeMs: lastKnownOpen,
             endTimeMs: Date.now(),
             existingBars: barsRef.current,
@@ -352,7 +389,7 @@ export const App: React.FC = () => {
                 (a, b) => a.openTime - b.openTime
               );
               barsRef.current = sorted;
-              setBars1m(sorted);
+              setBars(sorted);
               if (gaps > 0) {
                 setConnection((prev) => ({
                   ...prev,
@@ -364,7 +401,8 @@ export const App: React.FC = () => {
           });
         },
       },
-      symbol
+      symbol,
+      fetchInterval
     );
 
     socket.start();
@@ -376,13 +414,15 @@ export const App: React.FC = () => {
       }
       socket.dispose();
     };
-  }, [market, symbol]);
+  }, [market, symbol, fetchInterval]);
 
-  // Non-destructive historical backfill when market, symbol, or historyDays changes
+  // High-speed historical kline backfill (non-blocking: releases historicalLoading BEFORE aggTrades run!)
   useEffect(() => {
     const abortCtrl = new AbortController();
+    const effectiveDays =
+      fetchInterval === '1m' ? Math.min(historyDays, 14) : historyDays;
     const endMs = Date.now();
-    const startMs = endMs - historyDays * MS_PER_DAY;
+    const startMs = endMs - effectiveDays * MS_PER_DAY;
 
     setConnection((prev) => ({
       ...prev,
@@ -399,7 +439,7 @@ export const App: React.FC = () => {
         (a, b) => a.openTime - b.openTime
       );
       barsRef.current = sorted;
-      setBars1m(sorted);
+      setBars(sorted);
 
       if (pendingAutoTickRef.current) {
         pendingAutoTickRef.current = false;
@@ -419,9 +459,10 @@ export const App: React.FC = () => {
 
     (async () => {
       try {
-        const { bars, gapsRepaired } = await loadHistoricalKlines({
+        const { bars: loadedBars, gapsRepaired } = await loadHistoricalKlines({
           market,
           symbol,
+          interval: fetchInterval,
           startTimeMs: startMs,
           endTimeMs: Date.now(),
           existingBars: barsRef.current,
@@ -441,40 +482,45 @@ export const App: React.FC = () => {
         });
 
         if (abortCtrl.signal.aborted) return;
-        mergeAndPushBars(bars);
+        mergeAndPushBars(loadedBars);
+
+        // Immediately release historicalLoading so continuous pan-left prefetch is NEVER blocked by aggTrades!
         setConnection((prev) => ({
           ...prev,
           historicalLoading: false,
           missingGapsRepaired: gapsRepaired,
         }));
 
-        await backfillHistoricalAggTrades({
-          market,
-          symbol,
-          startTimeMs: startMs,
-          endTimeMs: Date.now(),
-          maxPages: market === 'spot' ? 40 : 18,
-          signal: abortCtrl.signal,
-          onChunk: (trades, pct) => {
-            if (abortCtrl.signal.aborted) return;
-            tradesRef.current = trades;
-            setConnection((prev) => ({
-              ...prev,
-              tradeBackfillProgress: pct,
-              rateLimitWeightUsed: binanceRateLimiter.currentWeight,
-            }));
-            workerClientRef.current?.setDataset({
-              bars: barsRef.current,
-              trades,
-              config: configRef.current,
-              operations: opsRef.current,
-              replayCutoffMs: cutoffRef.current,
-            });
-          },
-          onWeightUpdate: (weight) => {
-            setConnection((prev) => ({ ...prev, rateLimitWeightUsed: weight }));
-          },
-        });
+        // Run recent active-session trade-level Volume Profile upgrade silently in background
+        if (tradesRef.current.length === 0) {
+          await backfillHistoricalAggTrades({
+            market,
+            symbol,
+            startTimeMs: endMs - MS_PER_DAY,
+            endTimeMs: Date.now(),
+            maxPages: market === 'spot' ? 20 : 12,
+            signal: abortCtrl.signal,
+            onChunk: (trades, pct) => {
+              if (abortCtrl.signal.aborted) return;
+              tradesRef.current = trades;
+              setConnection((prev) => ({
+                ...prev,
+                tradeBackfillProgress: pct,
+                rateLimitWeightUsed: binanceRateLimiter.currentWeight,
+              }));
+              workerClientRef.current?.setDataset({
+                bars: barsRef.current,
+                trades,
+                config: configRef.current,
+                operations: opsRef.current,
+                replayCutoffMs: cutoffRef.current,
+              });
+            },
+            onWeightUpdate: (weight) => {
+              setConnection((prev) => ({ ...prev, rateLimitWeightUsed: weight }));
+            },
+          });
+        }
       } catch (err) {
         if ((err as Error).name === 'AbortError') return;
         setConnection((prev) => ({
@@ -489,7 +535,7 @@ export const App: React.FC = () => {
     return () => {
       abortCtrl.abort();
     };
-  }, [market, symbol, historyDays, calibrateTickFromBars]);
+  }, [market, symbol, fetchInterval, historyDays, calibrateTickFromBars]);
 
   useEffect(() => {
     if (!replayActive || !replayPlaying) return;
@@ -500,7 +546,8 @@ export const App: React.FC = () => {
             ? barsRef.current[barsRef.current.length - 1].openTime
             : Date.now();
         if (prev === null) return maxTime;
-        const next = prev + replaySpeed * 60_000;
+        const stepMin = Math.max(intervalToMinutes(fetchInterval), replaySpeed);
+        const next = prev + stepMin * 60_000;
         if (next >= maxTime) {
           setReplayPlaying(false);
           return maxTime;
@@ -509,26 +556,23 @@ export const App: React.FC = () => {
       });
     }, 220);
     return () => clearInterval(timer);
-  }, [replayActive, replayPlaying, replaySpeed]);
+  }, [replayActive, replayPlaying, replaySpeed, fetchInterval]);
 
-  const visibleBars1m = useMemo(() => {
-    if (!replayActive || replayCutoffMs === null) return bars1m;
+  const visibleBars = useMemo(() => {
+    if (!replayActive || replayCutoffMs === null) return bars;
     let lo = 0;
-    let hi = bars1m.length;
+    let hi = bars.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (bars1m[mid].openTime <= replayCutoffMs) lo = mid + 1;
+      if (bars[mid].openTime <= replayCutoffMs) lo = mid + 1;
       else hi = mid;
     }
-    return bars1m.slice(0, lo);
-  }, [bars1m, replayActive, replayCutoffMs]);
+    return bars.slice(0, lo);
+  }, [bars, replayActive, replayCutoffMs]);
 
   const lastPrice =
-    visibleBars1m.length > 0
-      ? visibleBars1m[visibleBars1m.length - 1].close
-      : null;
+    visibleBars.length > 0 ? visibleBars[visibleBars.length - 1].close : null;
 
-  // Update browser tab title with live ticker & price
   useEffect(() => {
     if (lastPrice !== null) {
       document.title = `${baseAsset}/USDT $${formatInstrumentPrice(
@@ -582,8 +626,8 @@ export const App: React.FC = () => {
     setReplayActive((prev) => {
       if (!prev) {
         const n = barsRef.current.length;
-        if (n > 20) {
-          const defaultStartIdx = Math.max(10, n - Math.min(1440, Math.floor(n * 0.4)));
+        if (n > 10) {
+          const defaultStartIdx = Math.max(4, Math.floor(n * 0.7));
           setReplayCutoffMs(barsRef.current[defaultStartIdx].openTime);
         } else {
           setReplayCutoffMs(Date.now() - 3600_000);
@@ -635,9 +679,11 @@ export const App: React.FC = () => {
   );
 
   const minTimelineMs =
-    bars1m.length > 0 ? bars1m[0].openTime : Date.now() - 5 * MS_PER_DAY;
+    bars.length > 0 ? bars[0].openTime : Date.now() - 30 * MS_PER_DAY;
   const maxTimelineMs =
-    bars1m.length > 0 ? bars1m[bars1m.length - 1].openTime : Date.now();
+    bars.length > 0 ? bars[bars.length - 1].openTime : Date.now();
+
+  const replayMinStep = intervalToMinutes(fetchInterval);
 
   return (
     <div className="h-screen h-[100dvh] w-screen flex flex-col bg-[#090c10] text-slate-100 overflow-hidden">
@@ -670,7 +716,7 @@ export const App: React.FC = () => {
         onSessionConfigChange={(patch) => {
           setSessionConfig((prev) => ({ ...prev, ...patch }));
           if (patch.mode === 'weekly') {
-            setHistoryDays((d) => Math.max(35, d));
+            setHistoryDays((d) => Math.max(120, d));
           }
         }}
         onAutoFitTick={() => {
@@ -695,11 +741,11 @@ export const App: React.FC = () => {
         replayActive={replayActive}
         onToggleReplay={handleToggleReplay}
         onLoadMoreHistory={() => {
-          setHistoryDays((d) => Math.min(120, d + 7));
-          setStatusAnnouncement('Loading 7 additional historical days');
+          setHistoryDays((d) => Math.min(MAX_HISTORY_DAYS, d + 30));
+          setStatusAnnouncement('Loading 30 additional historical days');
         }}
         onSetHistoryDays={(days) => {
-          setHistoryDays(Math.max(3, Math.min(120, days)));
+          setHistoryDays(Math.max(7, Math.min(MAX_HISTORY_DAYS, days)));
           setStatusAnnouncement(`Loading ${days} days of historical data`);
         }}
         historyDaysLoaded={historyDays}
@@ -745,10 +791,15 @@ export const App: React.FC = () => {
           }}
           onStepMinutes={(deltaMin) => {
             setReplayPlaying(false);
+            const effectiveStep =
+              Math.sign(deltaMin) * Math.max(Math.abs(deltaMin), replayMinStep);
             setReplayCutoffMs((prev) =>
               Math.max(
                 minTimelineMs,
-                Math.min(maxTimelineMs, (prev ?? maxTimelineMs) + deltaMin * 60_000)
+                Math.min(
+                  maxTimelineMs,
+                  (prev ?? maxTimelineMs) + effectiveStep * 60_000
+                )
               )
             );
           }}
@@ -766,7 +817,7 @@ export const App: React.FC = () => {
         <div className="flex-1 min-w-0 h-full relative">
           <TpoCanvasChart
             profiles={profiles}
-            bars1m={visibleBars1m}
+            bars1m={visibleBars}
             viewMode={viewMode}
             candleInterval={candleInterval}
             tickSize={sessionConfig.tickSize}
@@ -779,7 +830,9 @@ export const App: React.FC = () => {
             onSplitProfile={handleSplitProfile}
             onMergeProfiles={handleMergeProfiles}
             onReachLeftEdge={() => {
-              setHistoryDays((d) => (d < 120 ? Math.min(120, d + 7) : d));
+              setHistoryDays((d) =>
+                d < MAX_HISTORY_DAYS ? Math.min(MAX_HISTORY_DAYS, d + 30) : d
+              );
             }}
             historicalLoading={connection.historicalLoading}
             resetViewSignal={resetViewSignal}
@@ -878,7 +931,7 @@ export const App: React.FC = () => {
             Profiles: <strong className="text-slate-200">{profiles.length}</strong>
           </span>
           <span className="hidden md:inline shrink-0">
-            1m Bars:{' '}
+            {fetchInterval} Bars:{' '}
             <strong className="text-slate-200">
               {workerStats.activeBarCount.toLocaleString('en-US')}
             </strong>

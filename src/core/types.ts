@@ -6,6 +6,8 @@ export type ChartViewMode = 'tpo' | 'candles' | 'combined';
 
 export type CandleInterval = '1m' | '5m' | '15m' | '30m';
 
+export type FetchKlineInterval = '1m' | '5m' | '15m' | '30m';
+
 export interface KlineBar {
   openTime: number;
   closeTime: number;

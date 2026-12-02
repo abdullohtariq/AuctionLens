@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
+import { selectOptimalKlineInterval } from '../core/candleAggregator';
 import {
   buildTickLadder,
   computeAutoTickSize,
@@ -144,5 +145,50 @@ describe('Multi-Crypto Auto-Tick & Sub-Cent TPO Precision', () => {
     expect(profiles[0].rows.length).toBeGreaterThan(8);
     expect(profiles[0].pocPrice).toBeGreaterThanOrEqual(0.3515);
     expect(profiles[0].pocPrice).toBeLessThanOrEqual(0.354);
+  });
+
+  it('selects optimal adaptive Binance kline intervals without losing session/bracket alignment', () => {
+    const baseCfg = {
+      mode: 'daily' as const,
+      openHourUTC: 0,
+      openMinuteUTC: 0,
+      customDurationMinutes: 480,
+      bracketMinutes: 30,
+      ibBrackets: 2,
+      valueAreaPct: 70,
+      tickSize: 50,
+    };
+
+    expect(
+      selectOptimalKlineInterval({
+        viewMode: 'tpo',
+        candleInterval: '15m',
+        sessionConfig: baseCfg,
+      })
+    ).toBe('15m');
+
+    expect(
+      selectOptimalKlineInterval({
+        viewMode: 'tpo',
+        candleInterval: '15m',
+        sessionConfig: { ...baseCfg, mode: 'weekly' },
+      })
+    ).toBe('30m');
+
+    expect(
+      selectOptimalKlineInterval({
+        viewMode: 'tpo',
+        candleInterval: '15m',
+        sessionConfig: { ...baseCfg, bracketMinutes: 5 },
+      })
+    ).toBe('5m');
+
+    expect(
+      selectOptimalKlineInterval({
+        viewMode: 'candles',
+        candleInterval: '1m',
+        sessionConfig: baseCfg,
+      })
+    ).toBe('1m');
   });
 });

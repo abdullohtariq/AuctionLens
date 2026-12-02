@@ -1,16 +1,21 @@
-import type { AggTrade, KlineBar, MarketType } from '../core/types';
+import type {
+  AggTrade,
+  FetchKlineInterval,
+  KlineBar,
+  MarketType,
+} from '../core/types';
 
-function buildSpotWsUrls(symbolLower: string): string[] {
+function buildSpotWsUrls(symbolLower: string, interval: FetchKlineInterval): string[] {
   return [
-    `wss://data-stream.binance.vision/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
-    `wss://stream.binance.com:9443/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
-    `wss://stream.binance.com:443/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
+    `wss://data-stream.binance.vision/stream?streams=${symbolLower}@kline_${interval}/${symbolLower}@aggTrade`,
+    `wss://stream.binance.com:9443/stream?streams=${symbolLower}@kline_${interval}/${symbolLower}@aggTrade`,
+    `wss://stream.binance.com:443/stream?streams=${symbolLower}@kline_${interval}/${symbolLower}@aggTrade`,
   ];
 }
 
-function buildPerpWsUrls(symbolLower: string): string[] {
+function buildPerpWsUrls(symbolLower: string, interval: FetchKlineInterval): string[] {
   return [
-    `wss://fstream.binance.com/stream?streams=${symbolLower}@kline_1m/${symbolLower}@aggTrade`,
+    `wss://fstream.binance.com/stream?streams=${symbolLower}@kline_${interval}/${symbolLower}@aggTrade`,
   ];
 }
 
@@ -68,6 +73,7 @@ export class BinanceLiveSocket {
   private ws: WebSocket | null = null;
   private market: MarketType;
   private symbolLower: string;
+  private interval: FetchKlineInterval;
   private callbacks: LiveFeedCallbacks;
   private disposed = false;
   private reconnectAttempt = 0;
@@ -82,9 +88,15 @@ export class BinanceLiveSocket {
   private pendingClosedBars: KlineBar[] = [];
   private pendingTrades: AggTrade[] = [];
 
-  constructor(market: MarketType, callbacks: LiveFeedCallbacks, symbol = 'BTCUSDT') {
+  constructor(
+    market: MarketType,
+    callbacks: LiveFeedCallbacks,
+    symbol = 'BTCUSDT',
+    interval: FetchKlineInterval = '15m'
+  ) {
     this.market = market;
     this.symbolLower = symbol.toLowerCase();
+    this.interval = interval;
     this.callbacks = callbacks;
   }
 
@@ -101,8 +113,8 @@ export class BinanceLiveSocket {
 
     const urls =
       this.market === 'spot'
-        ? buildSpotWsUrls(this.symbolLower)
-        : buildPerpWsUrls(this.symbolLower);
+        ? buildSpotWsUrls(this.symbolLower, this.interval)
+        : buildPerpWsUrls(this.symbolLower, this.interval);
     const url = urls[this.urlIndex % urls.length];
 
     this.callbacks.onStatusChange(

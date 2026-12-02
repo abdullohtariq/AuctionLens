@@ -63,7 +63,7 @@ export interface TpoCanvasChartProps {
 }
 
 const DEFAULT_ZOOM_X = 0.76;
-const MIN_ZOOM_X = 0.15;
+const MIN_ZOOM_X = 0.08;
 const MAX_ZOOM_X = 4.5;
 
 function intervalToMinutes(interval: CandleInterval): number {
@@ -276,10 +276,10 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
   const candleRightOffset =
     plotWidth - (display.showVolumeProfile ? (isCompactMobile ? 64 : 105) : 18) + panX;
 
-  // Automatically load older history when user pans or zooms near the left edge
+  // Lookahead prefetch: trigger older history fetch 1.25x viewport widths BEFORE reaching the left edge
   useEffect(() => {
     if (!onReachLeftEdge || historicalLoading) return;
-    if (panX <= 60 && zoomX >= DEFAULT_ZOOM_X) return;
+    if (panX <= 40 && zoomX >= DEFAULT_ZOOM_X) return;
 
     let leftMostX = -Infinity;
     if (viewMode === 'candles') {
@@ -291,13 +291,15 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
       leftMostX = profileLayouts[0].xStart;
     }
 
-    if (leftMostX > -260 && Date.now() - lastAutoLoadAtRef.current > 1800) {
+    const prefetchThreshold = -Math.max(400, plotWidth * 1.25);
+    if (leftMostX > prefetchThreshold && Date.now() - lastAutoLoadAtRef.current > 450) {
       lastAutoLoadAtRef.current = Date.now();
       onReachLeftEdge();
     }
   }, [
     panX,
     zoomX,
+    plotWidth,
     viewMode,
     profileLayouts,
     aggregatedCandles.length,
@@ -1538,35 +1540,53 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+  // Attach non-passive wheel listener so preventDefault() never triggers passive warnings
+  useEffect(() => {
+    const canvas = overlayCanvasRef.current;
+    if (!canvas) return;
 
-    if (x > plotWidth || e.ctrlKey || e.metaKey || e.altKey) {
-      const anchorPrice = yToPrice(Math.min(plotHeight, Math.max(0, y)));
-      const factor = e.deltaY > 0 ? 1.12 : 0.89;
-      const newMin = anchorPrice - (anchorPrice - effectivePriceRange.min) * factor;
-      const newMax = anchorPrice + (effectivePriceRange.max - anchorPrice) * factor;
-      if (newMax - newMin >= tickSize * 4) {
-        setAutoScaleY(false);
-        setManualPriceRange({ min: newMin, max: newMax });
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+
+      if (x > plotWidth || e.ctrlKey || e.metaKey || e.altKey) {
+        const anchorPrice = yToPrice(Math.min(plotHeight, Math.max(0, y)));
+        const factor = e.deltaY > 0 ? 1.12 : 0.89;
+        const newMin = anchorPrice - (anchorPrice - effectivePriceRange.min) * factor;
+        const newMax = anchorPrice + (effectivePriceRange.max - anchorPrice) * factor;
+        if (newMax - newMin >= tickSize * 4) {
+          setAutoScaleY(false);
+          setManualPriceRange({ min: newMin, max: newMax });
+        }
+        return;
       }
-      return;
-    }
 
-    const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = Math.max(MIN_ZOOM_X, Math.min(MAX_ZOOM_X, zoomX * zoomFactor));
-    if (nextZoom !== zoomX) {
-      const ratio = nextZoom / zoomX;
-      const rightM = isCompactMobile ? 12 : 28;
-      const distFromRight = plotWidth - rightM - x + panX;
-      const nextPan = distFromRight * ratio - (plotWidth - rightM - x);
-      setZoomX(nextZoom);
-      setPanX(nextPan);
-    }
-  };
+      const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
+      const nextZoom = Math.max(MIN_ZOOM_X, Math.min(MAX_ZOOM_X, zoomX * zoomFactor));
+      if (nextZoom !== zoomX) {
+        const ratio = nextZoom / zoomX;
+        const rightM = isCompactMobile ? 12 : 28;
+        const distFromRight = plotWidth - rightM - x + panX;
+        const nextPan = distFromRight * ratio - (plotWidth - rightM - x);
+        setZoomX(nextZoom);
+        setPanX(nextPan);
+      }
+    };
+
+    canvas.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onNativeWheel);
+  }, [
+    plotWidth,
+    plotHeight,
+    yToPrice,
+    effectivePriceRange,
+    tickSize,
+    zoomX,
+    panX,
+    isCompactMobile,
+  ]);
 
   const cursorClass =
     activeTool === 'split'
@@ -1596,7 +1616,6 @@ export const TpoCanvasChart: React.FC<TpoCanvasChartProps> = ({
         onPointerCancel={handlePointerUpOrCancel}
         onPointerLeave={handlePointerLeave}
         onDoubleClick={handleDoubleClick}
-        onWheel={handleWheel}
         className={`absolute inset-0 block ${cursorClass}`}
       />
 

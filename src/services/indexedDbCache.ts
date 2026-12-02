@@ -1,18 +1,25 @@
-import type { AggTrade, KlineBar, MarketType } from '../core/types';
+import { intervalToMinutes } from '../core/candleAggregator';
+import type {
+  AggTrade,
+  FetchKlineInterval,
+  KlineBar,
+  MarketType,
+} from '../core/types';
 
 const DB_NAME = 'AuctionLensDB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
-const STORE_KLINES = 'klines';
+const STORE_KLINE_CHUNKS = 'klineChunks';
 const STORE_TRADE_CHUNKS = 'tradeChunks';
 const STORE_PREFS = 'preferences';
 
 const TRADE_CHUNK_MS = 10 * 60_000;
 
-interface StoredKlineRecord {
-  streamKey: string; // `${market}:${symbol}`
-  openTime: number;
-  bar: KlineBar;
+interface StoredKlineChunkRecord {
+  streamKey: string; // `${market}:${symbol}:${interval}`
+  chunkStart: number;
+  updatedAt: number;
+  bars: KlineBar[];
 }
 
 interface StoredTradeChunkRecord {
@@ -22,8 +29,21 @@ interface StoredTradeChunkRecord {
   trades: AggTrade[];
 }
 
-function makeStreamKey(market: MarketType, symbol: string): string {
+function makeKlineStreamKey(
+  market: MarketType,
+  symbol: string,
+  interval: FetchKlineInterval
+): string {
+  return `${market}:${symbol.toUpperCase()}:${interval}`;
+}
+
+function makeTradeStreamKey(market: MarketType, symbol: string): string {
   return `${market}:${symbol.toUpperCase()}`;
+}
+
+function getKlineChunkSpanMs(interval: FetchKlineInterval): number {
+  // 500 bars per chunk -> only a handful of IndexedDB records even for 1 full year of history
+  return 500 * intervalToMinutes(interval) * 60_000;
 }
 
 export class AuctionLensCache {
@@ -40,19 +60,19 @@ export class AuctionLensCache {
 
       req.onupgradeneeded = () => {
         const db = req.result;
-        // Recreate klines & tradeChunks stores on v2 upgrade to partition cleanly by market:symbol
-        if (db.objectStoreNames.contains(STORE_KLINES)) {
-          db.deleteObjectStore(STORE_KLINES);
+        if (db.objectStoreNames.contains('klines')) {
+          db.deleteObjectStore('klines');
         }
-        db.createObjectStore(STORE_KLINES, { keyPath: ['streamKey', 'openTime'] });
-
-        if (db.objectStoreNames.contains(STORE_TRADE_CHUNKS)) {
-          db.deleteObjectStore(STORE_TRADE_CHUNKS);
+        if (!db.objectStoreNames.contains(STORE_KLINE_CHUNKS)) {
+          db.createObjectStore(STORE_KLINE_CHUNKS, {
+            keyPath: ['streamKey', 'chunkStart'],
+          });
         }
-        db.createObjectStore(STORE_TRADE_CHUNKS, {
-          keyPath: ['streamKey', 'chunkStart'],
-        });
-
+        if (!db.objectStoreNames.contains(STORE_TRADE_CHUNKS)) {
+          db.createObjectStore(STORE_TRADE_CHUNKS, {
+            keyPath: ['streamKey', 'chunkStart'],
+          });
+        }
         if (!db.objectStoreNames.contains(STORE_PREFS)) {
           db.createObjectStore(STORE_PREFS, { keyPath: 'key' });
         }
@@ -72,23 +92,36 @@ export class AuctionLensCache {
     market: MarketType,
     startTimeMs: number,
     endTimeMs: number,
-    symbol = 'BTCUSDT'
+    symbol = 'BTCUSDT',
+    interval: FetchKlineInterval = '1m'
   ): Promise<KlineBar[]> {
     try {
       const db = await this.openDb();
-      const streamKey = makeStreamKey(market, symbol);
+      const streamKey = makeKlineStreamKey(market, symbol, interval);
+      const chunkSpan = getKlineChunkSpanMs(interval);
+      const firstChunk = Math.floor(startTimeMs / chunkSpan) * chunkSpan;
+      const lastChunk = Math.floor(endTimeMs / chunkSpan) * chunkSpan;
+
       return await new Promise<KlineBar[]>((resolve, reject) => {
-        const tx = db.transaction(STORE_KLINES, 'readonly');
-        const store = tx.objectStore(STORE_KLINES);
+        const tx = db.transaction(STORE_KLINE_CHUNKS, 'readonly');
+        const store = tx.objectStore(STORE_KLINE_CHUNKS);
         const range = IDBKeyRange.bound(
-          [streamKey, startTimeMs],
-          [streamKey, endTimeMs]
+          [streamKey, firstChunk],
+          [streamKey, lastChunk]
         );
         const req = store.getAll(range);
         req.onsuccess = () => {
-          const rows = (req.result as StoredKlineRecord[]) ?? [];
-          rows.sort((a, b) => a.openTime - b.openTime);
-          resolve(rows.map((r) => r.bar));
+          const chunks = (req.result as StoredKlineChunkRecord[]) ?? [];
+          chunks.sort((a, b) => a.chunkStart - b.chunkStart);
+          const out: KlineBar[] = [];
+          for (const ch of chunks) {
+            for (const b of ch.bars) {
+              if (b.openTime >= startTimeMs && b.openTime <= endTimeMs) {
+                out.push(b);
+              }
+            }
+          }
+          resolve(out);
         };
         req.onerror = () => reject(req.error);
       });
@@ -100,23 +133,56 @@ export class AuctionLensCache {
   async putKlines(
     market: MarketType,
     bars: KlineBar[],
-    symbol = 'BTCUSDT'
+    symbol = 'BTCUSDT',
+    interval: FetchKlineInterval = '1m'
   ): Promise<void> {
     if (bars.length === 0) return;
     try {
       const db = await this.openDb();
-      const streamKey = makeStreamKey(market, symbol);
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_KLINES, 'readwrite');
-        const store = tx.objectStore(STORE_KLINES);
-        for (const bar of bars) {
-          const rec: StoredKlineRecord = {
-            streamKey,
-            openTime: bar.openTime,
-            bar,
-          };
-          store.put(rec);
+      const streamKey = makeKlineStreamKey(market, symbol, interval);
+      const chunkSpan = getKlineChunkSpanMs(interval);
+      const grouped = new Map<number, KlineBar[]>();
+
+      for (const bar of bars) {
+        const chunkStart = Math.floor(bar.openTime / chunkSpan) * chunkSpan;
+        let list = grouped.get(chunkStart);
+        if (!list) {
+          list = [];
+          grouped.set(chunkStart, list);
         }
+        list.push(bar);
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_KLINE_CHUNKS, 'readwrite');
+        const store = tx.objectStore(STORE_KLINE_CHUNKS);
+        const now = Date.now();
+
+        for (const [chunkStart, incoming] of grouped.entries()) {
+          const getReq = store.get([streamKey, chunkStart]);
+          getReq.onsuccess = () => {
+            const existing = getReq.result as StoredKlineChunkRecord | undefined;
+            let merged: KlineBar[];
+            if (existing && existing.bars.length > 0) {
+              const byTime = new Map<number, KlineBar>();
+              for (const b of existing.bars) byTime.set(b.openTime, b);
+              for (const b of incoming) byTime.set(b.openTime, b);
+              merged = Array.from(byTime.values()).sort(
+                (a, b) => a.openTime - b.openTime
+              );
+            } else {
+              merged = incoming.slice().sort((a, b) => a.openTime - b.openTime);
+            }
+            const rec: StoredKlineChunkRecord = {
+              streamKey,
+              chunkStart,
+              updatedAt: now,
+              bars: merged,
+            };
+            store.put(rec);
+          };
+        }
+
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
@@ -133,7 +199,7 @@ export class AuctionLensCache {
   ): Promise<AggTrade[]> {
     try {
       const db = await this.openDb();
-      const streamKey = makeStreamKey(market, symbol);
+      const streamKey = makeTradeStreamKey(market, symbol);
       const firstChunk = Math.floor(startTimeMs / TRADE_CHUNK_MS) * TRADE_CHUNK_MS;
       const lastChunk = Math.floor(endTimeMs / TRADE_CHUNK_MS) * TRADE_CHUNK_MS;
 
@@ -173,7 +239,7 @@ export class AuctionLensCache {
     if (trades.length === 0) return;
     try {
       const db = await this.openDb();
-      const streamKey = makeStreamKey(market, symbol);
+      const streamKey = makeTradeStreamKey(market, symbol);
       const grouped = new Map<number, AggTrade[]>();
       for (const tr of trades) {
         const chunkStart = Math.floor(tr.time / TRADE_CHUNK_MS) * TRADE_CHUNK_MS;
@@ -255,8 +321,11 @@ export class AuctionLensCache {
     try {
       const db = await this.openDb();
       await new Promise<void>((resolve) => {
-        const tx = db.transaction([STORE_KLINES, STORE_TRADE_CHUNKS], 'readwrite');
-        tx.objectStore(STORE_KLINES).clear();
+        const tx = db.transaction(
+          [STORE_KLINE_CHUNKS, STORE_TRADE_CHUNKS],
+          'readwrite'
+        );
+        tx.objectStore(STORE_KLINE_CHUNKS).clear();
         tx.objectStore(STORE_TRADE_CHUNKS).clear();
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();

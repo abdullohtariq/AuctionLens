@@ -63,10 +63,10 @@ function lowerBoundTrades(trades: AggTrade[], targetTime: number): number {
  * Uses dual-row comparison above vs below POC, expanding outward until target count/volume is reached.
  */
 export function computeValueAreaBounds(
-  weights: number[],
+  weights: ArrayLike<number>,
   pocIdx: number,
   valueAreaPct: number,
-  tieBreakerVolumes?: number[]
+  tieBreakerVolumes?: ArrayLike<number>
 ): { lowIdx: number; highIdx: number } {
   const n = weights.length;
   if (n === 0) return { lowIdx: 0, highIdx: 0 };
@@ -162,7 +162,10 @@ export function computeValueAreaBounds(
  * 2. Tie-breaker: closest to profile range midpoint
  * 3. Second tie-breaker: higher row volume, else lower price
  */
-export function findPocIndex(tpoCounts: number[], rowVolumes?: number[]): number {
+export function findPocIndex(
+  tpoCounts: ArrayLike<number>,
+  rowVolumes?: ArrayLike<number>
+): number {
   const n = tpoCounts.length;
   if (n === 0) return 0;
 
@@ -648,13 +651,13 @@ function computeSingleProfile(seed: SessionSeed, config: SessionConfig): TpoProf
       delta: brDelta,
     });
 
-    // Compute Developing POC / Developing VA snapshot at end of this bracket
-    const dPocIdx = findPocIndex(Array.from(runningTpoCounts), Array.from(runningVolumes));
+    // Compute Developing POC / Developing VA snapshot at end of this bracket (zero array copy)
+    const dPocIdx = findPocIndex(runningTpoCounts, runningVolumes);
     const dVa = computeValueAreaBounds(
-      Array.from(runningTpoCounts),
+      runningTpoCounts,
       dPocIdx,
       config.valueAreaPct,
-      Array.from(runningVolumes)
+      runningVolumes
     );
     let dVpocIdx = 0;
     let maxRunVol = -1;

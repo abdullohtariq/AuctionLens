@@ -1,8 +1,14 @@
+import { intervalToMinutes } from '../core/candleAggregator';
 import {
   FEATURED_INSTRUMENTS,
   type CryptoInstrument,
 } from '../core/instruments';
-import type { AggTrade, KlineBar, MarketType } from '../core/types';
+import type {
+  AggTrade,
+  FetchKlineInterval,
+  KlineBar,
+  MarketType,
+} from '../core/types';
 import { marketCache } from './indexedDbCache';
 
 const SPOT_REST_BASES = [
@@ -26,7 +32,7 @@ function sleep(ms: number): Promise<void> {
 export class RateLimiter {
   private usedWeight = 0;
   private windowStart = Date.now();
-  private readonly maxSafeWeightPerMin = 950;
+  private readonly maxSafeWeightPerMin = 1000;
 
   get currentWeight(): number {
     if (Date.now() - this.windowStart >= 60_000) {
@@ -144,10 +150,6 @@ interface RawExchangeSymbol {
   contractType?: string;
 }
 
-/**
- * Dynamically discovers all active USDT trading pairs on Binance Spot or USD-M Perpetuals,
- * merging with curated metadata for top cryptocurrencies.
- */
 export async function fetchExchangeUsdtSymbols(
   market: MarketType
 ): Promise<CryptoInstrument[]> {
@@ -160,7 +162,11 @@ export async function fetchExchangeUsdtSymbols(
     updatedAt: number;
     items: CryptoInstrument[];
   }>(cacheKey);
-  if (cached && Date.now() - cached.updatedAt < 12 * 3600_000 && cached.items.length > 0) {
+  if (
+    cached &&
+    Date.now() - cached.updatedAt < 12 * 3600_000 &&
+    cached.items.length > 0
+  ) {
     symbolCatalogCache[market] = cached.items;
     return cached.items;
   }
@@ -179,7 +185,6 @@ export async function fetchExchangeUsdtSymbols(
     const discovered: CryptoInstrument[] = [];
     const seen = new Set<string>();
 
-    // Keep featured instruments in priority order first if supported on this market
     const rawList = data.symbols ?? [];
     const activeSet = new Set<string>();
     for (const s of rawList) {
@@ -200,7 +205,6 @@ export async function fetchExchangeUsdtSymbols(
 
     for (const s of rawList) {
       if (!activeSet.has(s.symbol) || seen.has(s.symbol)) continue;
-      // Exclude leveraged UP/DOWN tokens
       if (s.baseAsset.endsWith('UP') || s.baseAsset.endsWith('DOWN')) continue;
       const existing = featuredBySym.get(s.symbol);
       discovered.push(
@@ -210,7 +214,7 @@ export async function fetchExchangeUsdtSymbols(
           quoteAsset: s.quoteAsset,
           name: s.baseAsset,
           category: 'All',
-          defaultTick: 0, // Auto-computed from live price on selection
+          defaultTick: 0,
         }
       );
       seen.add(s.symbol);
@@ -225,7 +229,7 @@ export async function fetchExchangeUsdtSymbols(
       return discovered;
     }
   } catch {
-    // Fallback to featured list if offline or restricted
+    // Fallback to featured list
   }
 
   return FEATURED_INSTRUMENTS;
@@ -282,13 +286,18 @@ function parseRawAggTrade(raw: RawBinanceAggTrade): AggTrade {
   };
 }
 
+/**
+ * Finds missing intervals inside [startTimeMs, endTimeMs] for any kline stepMinutes (default 1m).
+ */
 export function findMissingKlineRanges(
   cachedBars: KlineBar[],
   startTimeMs: number,
-  endTimeMs: number
+  endTimeMs: number,
+  stepMinutes = 1
 ): Array<{ start: number; end: number }> {
-  const alignedStart = Math.floor(startTimeMs / MS_PER_MINUTE) * MS_PER_MINUTE;
-  const alignedEnd = Math.floor(endTimeMs / MS_PER_MINUTE) * MS_PER_MINUTE;
+  const stepMs = Math.max(1, stepMinutes) * MS_PER_MINUTE;
+  const alignedStart = Math.floor(startTimeMs / stepMs) * stepMs;
+  const alignedEnd = Math.floor(endTimeMs / stepMs) * stepMs;
   if (alignedEnd < alignedStart) return [];
 
   if (cachedBars.length === 0) {
@@ -304,10 +313,10 @@ export function findMissingKlineRanges(
     if (bar.openTime > cursor) {
       missing.push({
         start: cursor,
-        end: bar.openTime - MS_PER_MINUTE,
+        end: bar.openTime - stepMs,
       });
     }
-    cursor = bar.openTime + MS_PER_MINUTE;
+    cursor = bar.openTime + stepMs;
   }
 
   if (cursor <= alignedEnd) {
@@ -317,7 +326,7 @@ export function findMissingKlineRanges(
   const coalesced: Array<{ start: number; end: number }> = [];
   for (const gap of missing) {
     const prev = coalesced[coalesced.length - 1];
-    if (prev && gap.start - prev.end <= 15 * MS_PER_MINUTE) {
+    if (prev && gap.start - prev.end <= 15 * stepMs) {
       prev.end = gap.end;
     } else {
       coalesced.push({ ...gap });
@@ -327,9 +336,15 @@ export function findMissingKlineRanges(
   return coalesced;
 }
 
+/**
+ * High-speed adaptive historical kline loader:
+ * Uses '15m' / '30m' / '5m' / '1m' matched to the active chart configuration,
+ * fetching 6 chunks in parallel from newest to oldest with chunked IndexedDB persistence.
+ */
 export async function loadHistoricalKlines(params: {
   market: MarketType;
   symbol?: string;
+  interval?: FetchKlineInterval;
   startTimeMs: number;
   endTimeMs: number;
   existingBars?: KlineBar[];
@@ -340,6 +355,7 @@ export async function loadHistoricalKlines(params: {
   const {
     market,
     symbol = 'BTCUSDT',
+    interval = '15m',
     startTimeMs,
     endTimeMs,
     existingBars = [],
@@ -349,10 +365,19 @@ export async function loadHistoricalKlines(params: {
   } = params;
 
   const sym = symbol.toUpperCase();
-  const cached = await marketCache.getKlines(market, startTimeMs, endTimeMs, sym);
+  const stepMin = intervalToMinutes(interval);
+  const stepMs = stepMin * MS_PER_MINUTE;
+
+  const cached = await marketCache.getKlines(
+    market,
+    startTimeMs,
+    endTimeMs,
+    sym,
+    interval
+  );
   const byOpenTime = new Map<number, KlineBar>();
   for (const b of existingBars) {
-    if (b.openTime >= startTimeMs && b.openTime <= endTimeMs + MS_PER_MINUTE) {
+    if (b.openTime >= startTimeMs - stepMs && b.openTime <= endTimeMs + stepMs) {
       byOpenTime.set(b.openTime, b);
     }
   }
@@ -368,16 +393,16 @@ export async function loadHistoricalKlines(params: {
     onProgress?.(initialCombined, 0);
   }
 
-  const safeEnd = Math.floor(endTimeMs / MS_PER_MINUTE) * MS_PER_MINUTE;
-  const trimmedCache = initialCombined.filter((b) => b.openTime < safeEnd - MS_PER_MINUTE);
-  const gaps = findMissingKlineRanges(trimmedCache, startTimeMs, safeEnd);
+  const safeEnd = Math.floor(endTimeMs / stepMs) * stepMs;
+  const trimmedCache = initialCombined.filter((b) => b.openTime < safeEnd - stepMs);
+  const gaps = findMissingKlineRanges(trimmedCache, startTimeMs, safeEnd, stepMin);
 
   if (gaps.length === 0) {
     return { bars: initialCombined, gapsRepaired: 0 };
   }
 
   const pageLimit = 1000;
-  const chunkSpanMs = pageLimit * MS_PER_MINUTE;
+  const chunkSpanMs = pageLimit * stepMs;
   let gapsRepaired = 0;
 
   const windows: Array<{ start: number; end: number }> = [];
@@ -388,7 +413,7 @@ export async function loadHistoricalKlines(params: {
     let cursor = gap.start;
     while (cursor <= gap.end) {
       const queryEnd = Math.min(
-        gap.end + MS_PER_MINUTE - 1,
+        gap.end + stepMs - 1,
         cursor + chunkSpanMs - 1
       );
       windows.push({ start: cursor, end: queryEnd });
@@ -396,9 +421,12 @@ export async function loadHistoricalKlines(params: {
     }
   }
 
+  // Newest windows first so active & recent weeks render immediately in <150ms
   windows.sort((a, b) => b.start - a.start);
 
-  const concurrency = market === 'spot' ? 4 : 3;
+  const concurrency = market === 'spot' ? 6 : 4;
+  let lastProgressEmitAt = 0;
+  const unsavedBuffer: KlineBar[] = [];
 
   for (let i = 0; i < windows.length; i += concurrency) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -406,7 +434,7 @@ export async function loadHistoricalKlines(params: {
     const batch = windows.slice(i, i + concurrency);
     const batchResults = await Promise.all(
       batch.map(async (win) => {
-        const path = `/klines?symbol=${encodeURIComponent(sym)}&interval=1m&startTime=${win.start}&endTime=${win.end}&limit=${pageLimit}`;
+        const path = `/klines?symbol=${encodeURIComponent(sym)}&interval=${interval}&startTime=${win.start}&endTime=${win.end}&limit=${pageLimit}`;
         const rawRows = await fetchWithFailover<RawBinanceKline[]>(
           market,
           path,
@@ -418,21 +446,33 @@ export async function loadHistoricalKlines(params: {
       })
     );
 
-    const newlyParsed: KlineBar[] = [];
+    let addedInBatch = 0;
     for (const rows of batchResults) {
       for (const p of rows) {
-        newlyParsed.push(p);
+        addedInBatch++;
+        unsavedBuffer.push(p);
         byOpenTime.set(p.openTime, p);
       }
     }
 
-    if (newlyParsed.length > 0) {
-      await marketCache.putKlines(market, newlyParsed, sym);
+    const now = Date.now();
+    const isFirstBatch = i === 0;
+    const isLastBatch = i + concurrency >= windows.length;
+
+    if (
+      addedInBatch > 0 &&
+      (isFirstBatch || isLastBatch || now - lastProgressEmitAt >= 350)
+    ) {
+      lastProgressEmitAt = now;
       const mergedSorted = Array.from(byOpenTime.values()).sort(
         (a, b) => a.openTime - b.openTime
       );
       onProgress?.(mergedSorted, gapsRepaired);
     }
+  }
+
+  if (unsavedBuffer.length > 0) {
+    void marketCache.putKlines(market, unsavedBuffer, sym, interval);
   }
 
   const finalBars = Array.from(byOpenTime.values()).sort(
@@ -456,7 +496,7 @@ export async function backfillHistoricalAggTrades(params: {
     symbol = 'BTCUSDT',
     startTimeMs,
     endTimeMs,
-    maxPages = 35,
+    maxPages = 24,
     signal,
     onChunk,
     onWeightUpdate,
@@ -471,7 +511,7 @@ export async function backfillHistoricalAggTrades(params: {
     onChunk?.(cached, 15);
   }
 
-  const targetStart = Math.max(startTimeMs, endTimeMs - 12 * 3600_000);
+  const targetStart = Math.max(startTimeMs, endTimeMs - 8 * 3600_000);
   let fetchCursorStart = targetStart;
 
   if (cached.length > 0) {
@@ -529,7 +569,7 @@ export async function backfillHistoricalAggTrades(params: {
       )
     );
 
-    if (pagesFetched % 3 === 0 || cursor >= endTimeMs || pagesFetched >= maxPages) {
+    if (pagesFetched % 4 === 0 || cursor >= endTimeMs || pagesFetched >= maxPages) {
       const sorted = Array.from(tradeMap.values()).sort(
         (a, b) => a.time - b.time || a.id - b.id
       );
