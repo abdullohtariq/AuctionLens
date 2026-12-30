@@ -237,15 +237,26 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             </span>
           </div>
 
-          {/* Clickable Crypto Pair Selector Button */}
+          {/* Clickable Crypto & Gold Pair Selector Button */}
           <button
             type="button"
             onClick={onOpenSymbolSearch}
-            title="Switch cryptocurrency (BTC, ETH, SOL, XRP, DOGE, and 300+ USDT pairs)"
-            className="flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 font-mono-tabular font-bold text-[11px] sm:text-xs shrink-0 transition-colors"
+            title="Switch market (BTC, Gold XAU/PAXG, ETH, SOL, Silver XAG, and 500+ USDT pairs)"
+            className={`flex items-center gap-1 px-2 py-0.5 rounded font-mono-tabular font-bold text-[11px] sm:text-xs shrink-0 transition-colors border ${
+              symbol === 'XAUUSDT' || symbol === 'PAXGUSDT' || symbol === 'XAUTUSDT'
+                ? 'bg-amber-500/18 hover:bg-amber-500/28 border-amber-400/50 text-amber-200'
+                : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-200'
+            }`}
           >
             <span>{baseAsset}/USDT</span>
-            <ChevronDown className="w-3 h-3 text-sky-400" aria-hidden="true" />
+            <ChevronDown
+              className={`w-3 h-3 ${
+                symbol === 'XAUUSDT' || symbol === 'PAXGUSDT' || symbol === 'XAUTUSDT'
+                  ? 'text-amber-400'
+                  : 'text-sky-400'
+              }`}
+              aria-hidden="true"
+            />
           </button>
 
           {/* Live Price Readout */}
@@ -541,7 +552,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-pressed={replayActive}
             onClick={onToggleReplay}
             title="Toggle Historical Market Replay mode"
-            className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
+            className="flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <Play className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Replay</span>
@@ -556,11 +567,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           >
             {HISTORY_DAY_OPTIONS.map((d) => (
               <option key={d} value={d}>
-                {d === 365 ? '1Y (365D)' : `${d}D Hist`}
+                {d === 365 ? '1Y' : `${d}D`}
               </option>
             ))}
             {!HISTORY_DAY_OPTIONS.includes(historyDaysLoaded) && (
-              <option value={historyDaysLoaded}>{historyDaysLoaded}D Hist</option>
+              <option value={historyDaysLoaded}>{historyDaysLoaded}D</option>
             )}
           </select>
 
@@ -571,7 +582,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               if (!connection.historicalLoading) onLoadMoreHistory();
             }}
             title={`Load 30 earlier historical days (currently ${historyDaysLoaded}d loaded)`}
-            className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
+            className="flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border border-slate-800 bg-[#161d29] text-slate-300"
           >
             <History className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="font-mono-tabular">+30d</span>
@@ -586,28 +597,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
-
-          <button
-            type="button"
-            aria-pressed={showRightPanel}
-            aria-label="Toggle session statistics sidebar"
-            title="Toggle session statistics sidebar"
-            onClick={onToggleRightPanel}
-            className="hidden lg:inline-flex p-1.5 rounded border border-slate-800 bg-[#161d29] text-slate-300"
-          >
-            <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            aria-label="Open chart settings and colors"
-            title="Chart settings, session times, and theme colors"
-            onClick={onOpenSettings}
-            className="hidden lg:inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-700 bg-slate-800/80 text-slate-200"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden 2xl:inline">Settings</span>
-          </button>
         </div>
 
         <span
@@ -615,6 +604,35 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           aria-hidden="true"
           style={{ minInlineSize: '1px', minBlockSize: '1px', flexShrink: 0 }}
         />
+      </div>
+
+      {/* Desktop Pinned Right Controls (Never Scrolled Offscreen) */}
+      <div className="hidden lg:flex items-center gap-1 pr-2.5 py-1.5 shrink-0 border-l border-slate-800/80 pl-2">
+        <button
+          type="button"
+          aria-pressed={showRightPanel}
+          aria-label="Toggle session statistics sidebar"
+          title="Toggle session statistics sidebar"
+          onClick={onToggleRightPanel}
+          className={`p-1.5 rounded border transition-colors ${
+            showRightPanel
+              ? 'bg-sky-500/18 text-sky-300 border-sky-500/45'
+              : 'border-slate-800 bg-[#161d29] text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          aria-label="Open chart settings and colors"
+          title="Chart settings, session times, and theme colors"
+          onClick={onOpenSettings}
+          className="flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="hidden 2xl:inline">Settings</span>
+        </button>
       </div>
     </header>
   );

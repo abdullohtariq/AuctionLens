@@ -157,7 +157,7 @@ export async function fetchExchangeUsdtSymbols(
     return symbolCatalogCache[market]!;
   }
 
-  const cacheKey = `exchangeSymbols:${market}`;
+  const cacheKey = `exchangeSymbols:v2:${market}`;
   const cached = await marketCache.getPreference<{
     updatedAt: number;
     items: CryptoInstrument[];
@@ -186,38 +186,49 @@ export async function fetchExchangeUsdtSymbols(
     const seen = new Set<string>();
 
     const rawList = data.symbols ?? [];
-    const activeSet = new Set<string>();
+    const activeBySym = new Map<string, RawExchangeSymbol>();
     for (const s of rawList) {
       const isTrading = s.status === 'TRADING';
       const isUsdt = s.quoteAsset === 'USDT';
-      const isPerpOk = !s.contractType || s.contractType === 'PERPETUAL';
+      const isPerpOk =
+        !s.contractType ||
+        s.contractType === 'PERPETUAL' ||
+        s.contractType === 'TRADIFI_PERPETUAL';
       if (isTrading && isUsdt && isPerpOk) {
-        activeSet.add(s.symbol);
+        activeBySym.set(s.symbol, s);
       }
     }
 
+    // Include featured instruments (including Gold XAUUSDT even when browsing from Spot, auto-routed to Perp on click)
     for (const feat of FEATURED_INSTRUMENTS) {
-      if (activeSet.size === 0 || activeSet.has(feat.symbol)) {
+      const isCrossMarketGoldOrMetal = feat.category === 'Gold & Metals';
+      if (
+        activeBySym.size === 0 ||
+        activeBySym.has(feat.symbol) ||
+        isCrossMarketGoldOrMetal
+      ) {
         discovered.push(feat);
         seen.add(feat.symbol);
       }
     }
 
-    for (const s of rawList) {
-      if (!activeSet.has(s.symbol) || seen.has(s.symbol)) continue;
+    for (const [sym, s] of activeBySym.entries()) {
+      if (seen.has(sym)) continue;
       if (s.baseAsset.endsWith('UP') || s.baseAsset.endsWith('DOWN')) continue;
-      const existing = featuredBySym.get(s.symbol);
+      const existing = featuredBySym.get(sym);
+      const isTradFi = s.contractType === 'TRADIFI_PERPETUAL';
       discovered.push(
         existing ?? {
           symbol: s.symbol,
           baseAsset: s.baseAsset,
           quoteAsset: s.quoteAsset,
-          name: s.baseAsset,
-          category: 'All',
+          name: isTradFi ? `${s.baseAsset} (TradFi Perp)` : s.baseAsset,
+          category: isTradFi ? 'TradFi' : 'All',
           defaultTick: 0,
+          supportedMarkets: isTradFi ? ['perp'] : undefined,
         }
       );
-      seen.add(s.symbol);
+      seen.add(sym);
     }
 
     if (discovered.length > 0) {

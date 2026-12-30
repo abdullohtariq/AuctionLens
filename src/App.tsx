@@ -16,6 +16,7 @@ import {
   FEATURED_INSTRUMENTS,
   formatInstrumentPrice,
   getBaseAssetFromSymbol,
+  resolveSymbolForMarket,
   type CryptoInstrument,
 } from './core/instruments';
 import { DEFAULT_DISPLAY_SETTINGS, THEME_PRESETS } from './core/themes';
@@ -603,24 +604,32 @@ export const App: React.FC = () => {
     return profiles[profiles.length - 1];
   }, [profiles, selectedProfileId]);
 
-  const handleSelectInstrument = useCallback((inst: CryptoInstrument) => {
-    const curated = FEATURED_INSTRUMENTS.find((f) => f.symbol === inst.symbol);
-    const seedTick = inst.defaultTick || curated?.defaultTick || 0;
+  const handleSelectInstrument = useCallback(
+    (inst: CryptoInstrument) => {
+      const curated = FEATURED_INSTRUMENTS.find((f) => f.symbol === inst.symbol);
+      const seedTick = inst.defaultTick || curated?.defaultTick || 0;
+      const supported = inst.supportedMarkets ?? curated?.supportedMarkets;
 
-    if (seedTick > 0) {
-      configRef.current = { ...configRef.current, tickSize: seedTick };
-      setSessionConfig((prev) => ({ ...prev, tickSize: seedTick }));
-      pendingAutoTickRef.current = false;
-    } else {
-      pendingAutoTickRef.current = true;
-    }
+      if (seedTick > 0) {
+        configRef.current = { ...configRef.current, tickSize: seedTick };
+        setSessionConfig((prev) => ({ ...prev, tickSize: seedTick }));
+        pendingAutoTickRef.current = false;
+      } else {
+        pendingAutoTickRef.current = true;
+      }
 
-    setSymbol(inst.symbol);
-    setReplayActive(false);
-    setReplayCutoffMs(null);
-    setResetViewSignal((s) => s + 1);
-    setStatusAnnouncement(`Switched symbol to ${inst.baseAsset}/USDT`);
-  }, []);
+      if (supported && !supported.includes(market)) {
+        setMarket(supported[0]);
+      }
+
+      setSymbol(inst.symbol);
+      setReplayActive(false);
+      setReplayCutoffMs(null);
+      setResetViewSignal((s) => s + 1);
+      setStatusAnnouncement(`Switched symbol to ${inst.baseAsset}/USDT`);
+    },
+    [market]
+  );
 
   const handleToggleReplay = useCallback(() => {
     setReplayActive((prev) => {
@@ -696,12 +705,16 @@ export const App: React.FC = () => {
         onOpenSymbolSearch={() => setSymbolSearchOpen(true)}
         market={market}
         onMarketChange={(m) => {
+          const resolvedSym = resolveSymbolForMarket(symbol, m);
+          if (resolvedSym !== symbol) {
+            setSymbol(resolvedSym);
+          }
           setMarket(m);
           setReplayActive(false);
           setReplayCutoffMs(null);
           setResetViewSignal((s) => s + 1);
           setStatusAnnouncement(
-            `Switched to Binance ${baseAsset}/USDT ${
+            `Switched to Binance ${getBaseAssetFromSymbol(resolvedSym)}/USDT ${
               m === 'spot' ? 'Spot' : 'Perpetual Futures'
             }`
           );

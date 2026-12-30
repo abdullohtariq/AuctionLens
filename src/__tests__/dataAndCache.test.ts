@@ -4,7 +4,9 @@ import { selectOptimalKlineInterval } from '../core/candleAggregator';
 import {
   buildTickLadder,
   computeAutoTickSize,
+  FEATURED_INSTRUMENTS,
   formatInstrumentPrice,
+  resolveSymbolForMarket,
 } from '../core/instruments';
 import { computeTpoProfiles } from '../core/tpoEngine';
 import type { AggTrade, KlineBar } from '../core/types';
@@ -190,5 +192,13 @@ describe('Multi-Crypto Auto-Tick & Sub-Cent TPO Precision', () => {
         sessionConfig: baseCfg,
       })
     ).toBe('1m');
+
+    // Verify Gold & Metals catalog and smart Spot <-> Perp symbol fallback
+    const xau = FEATURED_INSTRUMENTS.find((i) => i.symbol === 'XAUUSDT');
+    const paxg = FEATURED_INSTRUMENTS.find((i) => i.symbol === 'PAXGUSDT');
+    expect(xau?.category).toBe('Gold & Metals');
+    expect(paxg?.category).toBe('Gold & Metals');
+    expect(resolveSymbolForMarket('XAUUSDT', 'perp')).toBe('XAUUSDT');
+    expect(resolveSymbolForMarket('XAUUSDT', 'spot')).toBe('PAXGUSDT');
   });
 });

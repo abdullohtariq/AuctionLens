@@ -1,15 +1,23 @@
+import type { MarketType } from './types';
+
 export interface CryptoInstrument {
-  symbol: string;       // e.g. 'BTCUSDT'
-  baseAsset: string;    // e.g. 'BTC'
+  symbol: string;       // e.g. 'BTCUSDT', 'XAUUSDT', 'PAXGUSDT'
+  baseAsset: string;    // e.g. 'BTC', 'XAU', 'PAXG'
   quoteAsset: string;   // e.g. 'USDT'
-  name: string;         // e.g. 'Bitcoin'
-  category: 'Major' | 'Layer 1' | 'DeFi & AI' | 'Meme' | 'All';
+  name: string;         // e.g. 'Gold (XAU Spot-Index)'
+  category: 'Major' | 'Gold & Metals' | 'Layer 1' | 'DeFi & AI' | 'Meme' | 'TradFi' | 'All';
   defaultTick: number;
+  /** Optional restriction if an instrument is exclusive to Spot or Perp (e.g. XAUUSDT is Perp) */
+  supportedMarkets?: MarketType[];
 }
 
 export const FEATURED_INSTRUMENTS: CryptoInstrument[] = [
   { symbol: 'BTCUSDT', baseAsset: 'BTC', quoteAsset: 'USDT', name: 'Bitcoin', category: 'Major', defaultTick: 50 },
   { symbol: 'ETHUSDT', baseAsset: 'ETH', quoteAsset: 'USDT', name: 'Ethereum', category: 'Major', defaultTick: 5 },
+  { symbol: 'XAUUSDT', baseAsset: 'XAU', quoteAsset: 'USDT', name: 'Gold (XAU Spot-Index Perp)', category: 'Gold & Metals', defaultTick: 1, supportedMarkets: ['perp'] },
+  { symbol: 'PAXGUSDT', baseAsset: 'PAXG', quoteAsset: 'USDT', name: 'PAX Gold (Physical 1oz Gold)', category: 'Gold & Metals', defaultTick: 1, supportedMarkets: ['spot', 'perp'] },
+  { symbol: 'XAUTUSDT', baseAsset: 'XAUT', quoteAsset: 'USDT', name: 'Tether Gold (Physical 1oz Gold)', category: 'Gold & Metals', defaultTick: 1, supportedMarkets: ['spot', 'perp'] },
+  { symbol: 'XAGUSDT', baseAsset: 'XAG', quoteAsset: 'USDT', name: 'Silver (XAG Spot-Index Perp)', category: 'Gold & Metals', defaultTick: 0.05, supportedMarkets: ['perp'] },
   { symbol: 'SOLUSDT', baseAsset: 'SOL', quoteAsset: 'USDT', name: 'Solana', category: 'Major', defaultTick: 0.5 },
   { symbol: 'BNBUSDT', baseAsset: 'BNB', quoteAsset: 'USDT', name: 'BNB', category: 'Major', defaultTick: 1 },
   { symbol: 'XRPUSDT', baseAsset: 'XRP', quoteAsset: 'USDT', name: 'XRP', category: 'Major', defaultTick: 0.005 },
@@ -19,6 +27,9 @@ export const FEATURED_INSTRUMENTS: CryptoInstrument[] = [
   { symbol: 'AVAXUSDT', baseAsset: 'AVAX', quoteAsset: 'USDT', name: 'Avalanche', category: 'Layer 1', defaultTick: 0.1 },
   { symbol: 'LINKUSDT', baseAsset: 'LINK', quoteAsset: 'USDT', name: 'Chainlink', category: 'DeFi & AI', defaultTick: 0.05 },
   { symbol: 'LTCUSDT', baseAsset: 'LTC', quoteAsset: 'USDT', name: 'Litecoin', category: 'Major', defaultTick: 0.25 },
+  { symbol: 'XPTUSDT', baseAsset: 'XPT', quoteAsset: 'USDT', name: 'Platinum (XPT Perp)', category: 'Gold & Metals', defaultTick: 1, supportedMarkets: ['perp'] },
+  { symbol: 'XPDUSDT', baseAsset: 'XPD', quoteAsset: 'USDT', name: 'Palladium (XPD Perp)', category: 'Gold & Metals', defaultTick: 1, supportedMarkets: ['perp'] },
+  { symbol: 'COPPERUSDT', baseAsset: 'COPPER', quoteAsset: 'USDT', name: 'Copper (Perp)', category: 'Gold & Metals', defaultTick: 0.01, supportedMarkets: ['perp'] },
   { symbol: 'TONUSDT', baseAsset: 'TON', quoteAsset: 'USDT', name: 'Toncoin', category: 'Layer 1', defaultTick: 0.02 },
   { symbol: 'TRXUSDT', baseAsset: 'TRX', quoteAsset: 'USDT', name: 'TRON', category: 'Layer 1', defaultTick: 0.001 },
   { symbol: 'DOTUSDT', baseAsset: 'DOT', quoteAsset: 'USDT', name: 'Polkadot', category: 'Layer 1', defaultTick: 0.025 },
@@ -38,8 +49,22 @@ export const FEATURED_INSTRUMENTS: CryptoInstrument[] = [
 ];
 
 /**
- * Rounds an arbitrary positive number to a clean 1 / 2 / 2.5 / 5 * 10^k tick step.
+ * Maps Perp-only Gold/Metals symbols to an equivalent Spot pair when switching to Spot feed.
  */
+export function resolveSymbolForMarket(
+  symbol: string,
+  targetMarket: MarketType
+): string {
+  if (targetMarket === 'spot') {
+    if (symbol === 'XAUUSDT') return 'PAXGUSDT';
+    const curated = FEATURED_INSTRUMENTS.find((f) => f.symbol === symbol);
+    if (curated?.supportedMarkets && !curated.supportedMarkets.includes('spot')) {
+      return 'BTCUSDT';
+    }
+  }
+  return symbol;
+}
+
 export function roundToNiceTick(rawTick: number): number {
   if (!Number.isFinite(rawTick) || rawTick <= 0) return 1;
   const exp = Math.floor(Math.log10(rawTick));
@@ -56,10 +81,6 @@ export function roundToNiceTick(rawTick: number): number {
   return Number((niceMult * base).toPrecision(6));
 }
 
-/**
- * Computes an ideal default TPO row increment (tickSize) from a reference price
- * and optional recent session range so any asset produces ~30-45 crisp TPO rows.
- */
 export function computeAutoTickSize(price: number, sessionRange?: number): number {
   if (!Number.isFinite(price) || price <= 0) return 50;
   const estRange =
@@ -68,9 +89,6 @@ export function computeAutoTickSize(price: number, sessionRange?: number): numbe
   return Math.max(1e-9, roundToNiceTick(raw));
 }
 
-/**
- * Builds a dynamic 7-step tick dropdown ladder centered around a reference price or tick size.
- */
 export function buildTickLadder(referencePrice: number | null, currentTick: number): number[] {
   const anchor =
     referencePrice && referencePrice > 0
@@ -89,15 +107,11 @@ export function buildTickLadder(referencePrice: number | null, currentTick: numb
     .sort((a, b) => a - b);
 }
 
-/**
- * Determines clean decimal precision for formatting prices & ticks across $60,000 BTC down to $0.00001 PEPE.
- */
 export function getDecimalsForTick(tickSize: number, referencePrice?: number): number {
   const ref = tickSize > 0 ? tickSize : referencePrice ?? 1;
   if (ref >= 5) return 0;
   if (ref >= 1) return 1;
   if (ref >= 0.1) {
-    // e.g. 0.25 needs 2 decimals, 0.5 needs 1-2 decimals
     const s = Number(ref.toPrecision(4)).toString();
     const dot = s.indexOf('.');
     return dot >= 0 ? Math.max(2, s.length - dot - 1) : 2;

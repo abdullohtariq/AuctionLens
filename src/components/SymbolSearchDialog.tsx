@@ -17,23 +17,25 @@ export interface SymbolSearchDialogProps {
 
 const CATEGORIES: Array<CryptoInstrument['category'] | 'All Pairs'> = [
   'All Pairs',
+  'Gold & Metals',
   'Major',
   'Layer 1',
   'DeFi & AI',
   'Meme',
+  'TradFi',
 ];
 
 const QUICK_CHIPS = [
   'BTCUSDT',
+  'XAUUSDT',
+  'PAXGUSDT',
   'ETHUSDT',
   'SOLUSDT',
+  'XAGUSDT',
   'BNBUSDT',
   'XRPUSDT',
   'DOGEUSDT',
   'SUIUSDT',
-  'ADAUSDT',
-  'AVAXUSDT',
-  'LINKUSDT',
 ];
 
 export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
@@ -53,7 +55,6 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
   const [catalog, setCatalog] = useState<CryptoInstrument[]>(FEATURED_INSTRUMENTS);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
 
-  // Open/close native modal <dialog>
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -69,7 +70,6 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
     }
   }, [open]);
 
-  // Fetch full live Binance USDT pair catalog when opened or market changes
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -86,7 +86,6 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
     };
   }, [open, market]);
 
-  // Mandatory light-dismiss fallback for browsers without closedBy
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -145,13 +144,17 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
       return (
         item.symbol.toLowerCase().includes(q) ||
         item.baseAsset.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q)
+        item.name.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q)
       );
     });
   }, [catalog, category, query]);
 
   const quickItems = useMemo(() => {
     const bySym = new Map(catalog.map((c) => [c.symbol, c]));
+    for (const f of FEATURED_INSTRUMENTS) {
+      if (!bySym.has(f.symbol)) bySym.set(f.symbol, f);
+    }
     return QUICK_CHIPS.map((s) => bySym.get(s)).filter(
       (x): x is CryptoInstrument => Boolean(x)
     );
@@ -168,7 +171,7 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-[#131923] shrink-0">
         <div className="flex items-center gap-2">
           <h1 id={titleId} className="text-xs sm:text-sm font-semibold text-slate-100">
-            Select Crypto Market
+            Select Market (Crypto, Gold & Metals)
           </h1>
           <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-mono-tabular">
             {market === 'spot' ? 'BINANCE SPOT' : 'USD-M PERP'} · {catalog.length} Pairs
@@ -198,8 +201,8 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search symbol or coin (e.g. SOL, ETH, XRP, DOGE, SUI, PEPE, TAO)…"
-            aria-label="Search cryptocurrency pairs"
+            placeholder="Search Gold (XAU, PAXG, XAUT), Silver (XAG), BTC, ETH, SOL…"
+            aria-label="Search cryptocurrency and gold pairs"
             className="w-full bg-[#161d29] border border-slate-700 rounded-md pl-9 pr-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
           />
         </div>
@@ -208,6 +211,12 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
           {quickItems.map((inst) => {
             const active = inst.symbol === currentSymbol;
+            const isGold =
+              inst.symbol === 'XAUUSDT' ||
+              inst.symbol === 'PAXGUSDT' ||
+              inst.symbol === 'XAUTUSDT';
+            const chipLabel =
+              inst.symbol === 'XAUUSDT' ? 'GOLD (XAU)' : inst.baseAsset;
             return (
               <button
                 key={inst.symbol}
@@ -219,10 +228,12 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
                 className={`px-2 py-1 rounded text-[11px] font-mono-tabular font-semibold border shrink-0 transition-colors ${
                   active
                     ? 'bg-sky-500/25 text-sky-300 border-sky-400/60'
-                    : 'bg-[#161d29] hover:bg-slate-800 text-slate-300 border-slate-800'
+                    : isGold
+                      ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/40'
+                      : 'bg-[#161d29] hover:bg-slate-800 text-slate-300 border-slate-800'
                 }`}
               >
-                {inst.baseAsset}
+                {chipLabel}
               </button>
             );
           })}
@@ -230,23 +241,30 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
 
         {/* Category Filter Tabs */}
         <div className="flex items-center gap-1 overflow-x-auto">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategory(cat)}
-              className={`px-2.5 py-1 rounded text-[11px] font-medium shrink-0 transition-colors ${
-                category === cat
-                  ? 'bg-slate-700 text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+          {CATEGORIES.map((cat) => {
+            const isGoldTab = cat === 'Gold & Metals';
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategory(cat)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium shrink-0 transition-colors ${
+                  category === cat
+                    ? isGoldTab
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-500/45'
+                      : 'bg-slate-700 text-slate-100'
+                    : isGoldTab
+                      ? 'text-amber-300/90 hover:text-amber-200 hover:bg-amber-500/10'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                {cat}
+              </button>
+            );
+          })}
           {loadingCatalog && (
             <span className="ml-auto text-[10px] text-sky-400 font-mono-tabular shrink-0">
-              Syncing pairs…
+              Syncing…
             </span>
           )}
         </div>
@@ -256,12 +274,17 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
       <div className="flex-1 overflow-y-auto terminal-scroller divide-y divide-slate-800/60 text-xs min-h-[220px]">
         {filtered.length === 0 ? (
           <div className="p-8 text-center text-slate-500">
-            No active USDT pairs matching &ldquo;{query}&rdquo; on Binance{' '}
-            {market === 'spot' ? 'Spot' : 'Perpetual Futures'}.
+            No active USDT pairs matching &ldquo;{query}&rdquo;.
           </div>
         ) : (
-          filtered.slice(0, 250).map((item) => {
+          filtered.slice(0, 300).map((item) => {
             const isSelected = item.symbol === currentSymbol;
+            const isPerpOnly =
+              item.supportedMarkets &&
+              item.supportedMarkets.length === 1 &&
+              item.supportedMarkets[0] === 'perp';
+            const isGoldMetal = item.category === 'Gold & Metals';
+
             return (
               <button
                 key={item.symbol}
@@ -277,7 +300,11 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="font-mono-tabular font-bold text-slate-100 min-w-[6.5rem] shrink-0">
+                  <span
+                    className={`font-mono-tabular font-bold min-w-[6.5rem] shrink-0 ${
+                      isGoldMetal ? 'text-amber-300' : 'text-slate-100'
+                    }`}
+                  >
                     {item.baseAsset}
                     <span className="text-slate-500 font-normal">/USDT</span>
                   </span>
@@ -286,9 +313,20 @@ export const SymbolSearchDialog: React.FC<SymbolSearchDialogProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isPerpOnly && (
+                    <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300 border border-purple-500/35 font-mono-tabular">
+                      PERP
+                    </span>
+                  )}
                   {item.category !== 'All' && (
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] text-slate-400 border border-slate-700/70">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                        isGoldMetal
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                          : 'bg-slate-800/90 text-slate-400 border-slate-700/70'
+                      }`}
+                    >
                       {item.category}
                     </span>
                   )}
